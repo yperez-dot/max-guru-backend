@@ -1,41 +1,7 @@
 # SEP Tracker — HI
 
-12 entries from Agent Medicare Hub SEP snapshot (2026-10-05).
-Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
-
-## sep-0055 — Hawaii - Kunia Road Fire 8/19/25
-- **status**: active
-- **raw_status**: active
-- **entity**: Hub tracker
-- **declaration_name**: Hawaii - Kunia Road Fire 8/19/25
-- **disaster_types**: ["Fires/Wildfires"]
-- **disaster_type_raw**: Fires/Wildfires
-- **counties**: ["Honolulu"]
-- **counties_raw**: Honolulu
-- **sep_effective**: 2025-08-19
-- **sep_termination**: 2026-10-31
-- **sep_window_raw**: August 19, 2025 – October 31, 2026
-- **incident_effective**: 2025-08-19
-- **incident_window_raw**: Aug 19, 2025 – ongoing
-- **days_until_expiry**: 26
-- **declaration_number**: FM-5609-HI
-
-## sep-0215 — Hawaii - Tropical Storm LALA 8/13/2026
-- **status**: active
-- **raw_status**: active
-- **entity**: Hub tracker
-- **declaration_name**: Hawaii - Tropical Storm LALA 8/13/2026
-- **disaster_types**: ["Tropical Storm"]
-- **disaster_type_raw**: Tropical Storm
-- **counties**: ["STATEWIDE"]
-- **counties_raw**: ALL
-- **sep_effective**: 2026-08-13
-- **sep_termination**: 2026-10-31
-- **sep_window_raw**: Aug 13, 2026 – Oct 31, 2026
-- **incident_effective**: 2026-08-13
-- **incident_termination**: 2026-09-25
-- **incident_window_raw**: Aug 13, 2026 – Sep 25, 2026
-- **days_until_expiry**: 26
+12 entries from Agent Medicare Hub SEP snapshot (2026-12-01).
+Source: Agent Medicare Hub live sep-tracker-app.html (Aug 2026 refresh incl. FEMA xl entries)
 
 ## sep-xl-hi-kawaihaeroadfir-202709 — Hawaii FEMA — Kawaihae Road Fire
 - **status**: active
@@ -51,7 +17,7 @@ Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
 - **sep_window_raw**: July 25, 2026 – September 30, 2027
 - **incident_effective**: 2026-07-25
 - **incident_window_raw**: July 25, 2026 – ongoing
-- **days_until_expiry**: 360
+- **days_until_expiry**: 303
 
 ## sep-xl-hi-konaearthquake-202612 — Hawaii — Kona Earthquake
 - **status**: active
@@ -67,11 +33,11 @@ Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
 - **sep_window_raw**: May 22, 2026 – December 31, 2026
 - **incident_effective**: 2026-05-22
 - **incident_window_raw**: May 22, 2026 – ongoing
-- **days_until_expiry**: 87
+- **days_until_expiry**: 30
 
 ## sep-xl-hi-konalowweathere-202611 — Hawaii — Kona Low Weather Event
-- **status**: active
-- **raw_status**: active
+- **status**: expiring
+- **raw_status**: expiring
 - **entity**: Hub tracker
 - **declaration_name**: Hawaii — Kona Low Weather Event
 - **disaster_types**: ["Kona Low Weather Event"]
@@ -83,11 +49,10 @@ Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
 - **sep_window_raw**: March 10, 2026 – November 30, 2026
 - **incident_effective**: 2026-03-10
 - **incident_window_raw**: March 10, 2026 – ongoing
-- **days_until_expiry**: 56
 
 ## sep-xl-hi-severestormsflo-202611 — Hawaii — Severe storms, flooding, landslides, and mudslides
-- **status**: active
-- **raw_status**: active
+- **status**: expiring
+- **raw_status**: expiring
 - **entity**: Hub tracker
 - **declaration_name**: Hawaii — Severe storms, flooding, landslides, and mudslides
 - **disaster_types**: ["Severe storms, flooding, landslides, and mudslides"]
@@ -99,7 +64,6 @@ Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
 - **sep_window_raw**: March 10, 2026 – November 30, 2026
 - **incident_effective**: 2026-03-10
 - **incident_window_raw**: March 10, 2026 – ongoing
-- **days_until_expiry**: 56
 
 ## sep-lis-hi — Hawaii — Dual / LIS PDP Monthly SEP
 - **status**: yearround
@@ -187,7 +151,7 @@ Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
 - **raw_status**: ended
 - **entity**: Hub tracker
 - **declaration_name**: Hawaii - Pharmacist-Provided Vaccination Services 9/23/2025
-- **disaster_types**: ["Health Emergency","Other"]
+- **disaster_types**: ["Health Emergency", "Other"]
 - **disaster_type_raw**: Health Emergency;Other
 - **counties**: ["STATEWIDE"]
 - **counties_raw**: ALL
@@ -198,3 +162,35 @@ Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
 - **incident_termination**: 2026-03-17
 - **incident_window_raw**: Sep 23, 2025 – Mar 17, 2026
 - **declaration_number**: 1.16.26, 11.18, 9.23.25
+
+## sep-0055 — Hawaii - Kunia Road Fire 8/19/25
+- **status**: ended
+- **raw_status**: ended
+- **entity**: Hub tracker
+- **declaration_name**: Hawaii - Kunia Road Fire 8/19/25
+- **disaster_types**: ["Fires/Wildfires"]
+- **disaster_type_raw**: Fires/Wildfires
+- **counties**: ["Honolulu"]
+- **counties_raw**: Honolulu
+- **sep_effective**: 2025-08-19
+- **sep_termination**: 2026-10-31
+- **sep_window_raw**: August 19, 2025 – October 31, 2026
+- **incident_effective**: 2025-08-19
+- **incident_window_raw**: Aug 19, 2025 – ongoing
+- **declaration_number**: FM-5609-HI
+
+## sep-0215 — Hawaii - Tropical Storm LALA 8/13/2026
+- **status**: ended
+- **raw_status**: ended
+- **entity**: Hub tracker
+- **declaration_name**: Hawaii - Tropical Storm LALA 8/13/2026
+- **disaster_types**: ["Tropical Storm"]
+- **disaster_type_raw**: Tropical Storm
+- **counties**: ["STATEWIDE"]
+- **counties_raw**: ALL
+- **sep_effective**: 2026-08-13
+- **sep_termination**: 2026-10-31
+- **sep_window_raw**: Aug 13, 2026 – Oct 31, 2026
+- **incident_effective**: 2026-08-13
+- **incident_termination**: 2026-09-25
+- **incident_window_raw**: Aug 13, 2026 – Sep 25, 2026
