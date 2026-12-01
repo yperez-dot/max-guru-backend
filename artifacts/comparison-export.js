@@ -3492,7 +3492,7 @@
     return lastUser;
   }
 
-  const CARRIER_ASK_RE = /\bdoc?to?r?s?'?\s*(?:health\s*care|healthcare|health|hc|plans?)\b|\bdrmax\b|\bdrselect\b|\bsol[iy]s\b|\b[cd]evoted\b|\bhumana\b|\baetna\b|\buhc\b|\bunited\s*health|\bmedicaremax\b|\bsimply\b|\bwell\s*care\b|\bcare\s*plus\b|\bflorida blue\b|\bhealth\s*sun\b/i;
+  const CARRIER_ASK_RE = /\bdoc?to?r?s?'?\s*(?:health\s*care|healthcare|health|hc|plans?|select)\b|\bdrs?\s*select\b|\bdrmax\b|\bdrselect\b|\bsol[iy]s\b|\b[cd]evoted\b|\bhumana\b|\baetna\b|\buhc\b|\bunited\s*health|\bmedicaremax\b|\bsimply\b|\bwell\s*care\b|\bcare\s*plus\b|\bflorida blue\b|\bhealth\s*sun\b/i;
   const PLAN_SET_VERB_RE = /\b(show|compare|instead|use|switch|swap|look at|what about|how about|wants?|prefers?|only|give me|pull|run|try|create|make|build|did you)\b/i;
 
   function switchesPlanSet(latest) {
@@ -3547,7 +3547,7 @@
     { re: /\bsimply\b/i, prefixes: ["H5422"] },
     { re: /\bwell\s*care\b/i, prefixes: ["H1032"] },
     { re: /\b(?:uhc|united\s*health)\b/i, prefixes: ["H1045", "H5420"] },
-    { re: /\bdoctors?\s+(?:healthcare|health\s*care|drmax|drselect|plan)/i, prefixes: ["H4140"] },
+    { re: /\bdoctors?\s+(?:healthcare|health\s*care|drmax|drselect|select|plan)|\bdrs?\s*select\b|\bdrselect\b/i, prefixes: ["H4140"] },
   ];
   function carrierPrefixesIn(text) {
     const t = String(text || "");

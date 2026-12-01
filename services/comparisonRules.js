@@ -624,7 +624,7 @@ const INSTRUCTION_WORD_RE = /\b(?:check|checks|checking|manually|manual|doctors?
 const SAID_NO_MEDS_RE = /\bno\s+(?:listed\s+)?(?:meds?|medications?|medicines?|prescriptions?|rx|drugs?)\b|\b(?:doesn'?t|does\s+not|do\s+not|don't)\s+take\s+(?:any\s+)?(?:meds?|medications?|drugs?)\b|\b(?:meds?|medications?|rx|drugs?)\s*:\s*(?:no|none|n\/?a|nada|nothing)\b/i;
 
 // Plan / carrier marketing names are never drugs. "Meds: DrSelect-SFL" looked up a prenatal vitamin.
-const PLAN_NAME_AS_MED_RE = /\b(?:drselect(?:[- ]sfl)?|drmax(?:[- ]dade)?|drflex|drextra|health\s*advantage(?:\s+plus)?|medicaremax|healthy\s+living|vitalcare|medimax|carebreeze|careaccess|carecomplete|careone|gold\s+plus|preferred\s+ma)\b/i;
+const PLAN_NAME_AS_MED_RE = /\b(?:drselect(?:[- ]sfl)?|doctors?\s+select|drs?\s*select|drmax(?:[- ]dade)?|drflex|drextra|health\s*advantage(?:\s+plus)?|medicaremax|healthy\s+living|vitalcare|medimax|carebreeze|careaccess|carecomplete|careone|gold\s+plus|preferred\s+ma)\b/i;
 function isPlanOrCarrierName(s) {
   const t = String(s || '').trim();
   if (!t) return false;
@@ -766,7 +766,9 @@ function medsFromAsk(askText) {
 // ─── carriers the agent asks for by name ("show me Doctors, Solis, Devoted") ──
 
 const CARRIER_WORDS = [
-  ['Doctors HealthCare', /\bdoc?to?r?s?'?\s*(?:health\s*care|healthcare|health|hc|plans?)\b|\bdrmax\b|\bdrselect\b|(?:[,&]|\band\b|\bwith\b)\s*doctors\b(?!\s*:)(?!\s+(?:i|are|is|who|names?|lists?|here|below))|\bdoctors\s*,\s*(?:solis|care\s*plus|uhc|humana|devoted|aetna|simply|wellcare)/i],
+  // "doctors select" / "drs select" (Yahoska, 2026-12-01: "check her doctor on humana and on doctors select"
+  // was Humana-only — "select" is the DrSelect product nickname, not health/plan/drselect).
+  ['Doctors HealthCare', /\bdoc?to?r?s?'?\s*(?:health\s*care|healthcare|health|hc|plans?|select)\b|\bdrs?\s*select\b|\bdrmax\b|\bdrselect\b|(?:[,&]|\band\b|\bwith\b)\s*doctors\b(?!\s*:)(?!\s+(?:i|are|is|who|names?|lists?|here|below))|\bdoctors\s*,\s*(?:solis|care\s*plus|uhc|humana|devoted|aetna|simply|wellcare)/i],
   ['Solis', /\bsol[iy]s\b/i],
   // "dvoted" / "devotd" / "devoed" (Gerry Cabrera, 2026-10-19: "add dvoted to the grid" added nothing).
   ['Devoted', /\b[cd]evoted\b|\bdevote\b|\bdvoted\b|\bdevot?e?d\b|\bdevoed\b|\bdeovted\b/i],
@@ -873,7 +875,7 @@ function carriersRequested(message) {
     // A carrier word glued to a plan name ("Humana Gold Plus H1036-065C") is not an ask, but one
     // in a list ("Humana, HealthSun and Doctors (DrSelect H4140-023)") is — so stop at and/with/&.
     .replace(/(?:(?!\band\b|\bwith\b|&)[^,;.\n]){0,70}\b[HR]\d{4}-\d{3}[A-Z]?\b[^,;.\n]{0,60}/gi, ' ');
-  const doctorsPlanAsk = /\b(?:drmax|drselect|doctors?\s+(?:hcp|healthcare|health\s*care)|doctors?\s+plan)\b/i.test(t)
+  const doctorsPlanAsk = /\b(?:drmax|drselect|drs?\s*select|doctors?\s+(?:hcp|healthcare|health\s*care|select)|doctors?\s+plan)\b/i.test(t)
     && !/\b(?:remove|drop|delete|without|exclude|take off)\b/i.test(t);
   if (!REQUEST_VERBS.test(t) && !doctorsPlanAsk) return [];
   // "HUMANA WONT WORK THEN. check on another plan" rules Humana out — it is not a Humana ask.
