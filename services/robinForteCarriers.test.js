@@ -61,7 +61,8 @@ test('a carrier name that matches nothing is said, never dropped silently', () =
   const askText = N.comparisonAskText(msgs, conversationAskText(msgs));
   assert.match(askText, /^Carriers not recognized: Xyz Care\.$/m);
   const out = N.renderedAnswer(DOCS, askText, {});
-  assert.match(out, /Couldn't match "Xyz Care" to a carrier/);
+  assert.match(out, /Couldn't match "Xyz Care" to a carrier or plan/);
+  assert.match(out, /Which carrier or plan did you mean/);
 });
 
 const NPI = '1447909296';

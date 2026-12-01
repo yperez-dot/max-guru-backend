@@ -286,6 +286,7 @@
     cozaar: "Losartan",
     diovan: "Valsartan",
     lyrica: "Pregabalin",
+    farxiga: "Dapagliflozin",
     xanax: "Alprazolam",
     klonopin: "Clonazepam",
     ativan: "Lorazepam",
@@ -335,8 +336,9 @@
   // Salt / dosage-form / packaging words: "Amlodipine Besy-Benazepril HCL" and
   // "Amlodipine/Benazepril" are one drug; "Levothyroxine Sodium" is "Levothyroxine".
   const DRUG_SALT_WORDS = new Set(
-    "besy besylate hcl hydrochloride hcl. hbr hydrobromide sodium na potassium calcium magnesium maleate mesylate succinate tartrate fumarate citrate sulfate acetate bromide phosphate hyclate monohydrate dihydrate trihydrate anhydrous dipropionate propionate valerate oral tablet tablets tab tabs capsule capsules cap caps caplet caplets chewable solution suspension pen injector injection auto autoinjector sureclick prefilled syringe generic mg mcg ml g unit units iu lotion lot cream ointment gel diprop dipr topical".split(" ")
+    "besy besylate hcl hydrochloride hcl. hbr hydrobromide sodium na potassium calcium magnesium maleate mesylate succinate tartrate fumarate citrate sulfate acetate bromide phosphate hyclate monohydrate dihydrate trihydrate anhydrous dipropionate propionate valerate oral tablet tablets tab tabs capsule capsules cap caps caplet caplets chewable solution suspension pen injector injection auto autoinjector sureclick prefilled syringe generic mg mcg ml g unit units iu lotion lot cream ointment gel diprop dipr topical product nasal spray susp".split(" ")
   );
+  const INGREDIENT_ALIASES = { hctz: "hydrochlorothiazide", hct: "hydrochlorothiazide", farxiga: "dapagliflozin" };
 
   /** Active-ingredient list for dedupe/matching ("Amlodipine Besy-Benazepril HCL 10-40mg" → ["amlodipine","benazepril"]). */
   function drugIngredients(name) {
@@ -344,6 +346,7 @@
       .toLowerCase()
       .replace(/\[[^\]]*\]/g, " ")
       .replace(/\((?:generic|brand)\)/g, " ")
+      .replace(/\(([^)]+)\)/g, " $1 ")
       .replace(/\*+/g, " ")
       .replace(/\b\d+(?:\.\d+)?(?:\s*[-\/]\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|µg|ug|g|ml|iu|units?|%)?(?:\s*\/\s*(?:ml|act|actuation|hr|h))?\b/g, " ");
     const parts = s.split(/\s*(?:\/|\+|-|&|,|\band\b|\bwith\b|\bw\/)\s*/);
@@ -352,12 +355,25 @@
       const words = part
         .replace(/[^a-z\s]+/g, " ")
         .split(/\s+/)
-        .filter((w) => w && w.length > 1 && !DRUG_SALT_WORDS.has(w));
+        .map((w) => INGREDIENT_ALIASES[w] || w)
+        .filter((w) => w && w.length > 1 && w !== "and" && w !== "with" && !DRUG_SALT_WORDS.has(w));
       if (!words.length) return;
-      const ing = words.join(" ");
+      const unique = [];
+      words.forEach((w) => { if (unique.indexOf(w) < 0) unique.push(w); });
+      if (unique.indexOf("hydrochlorothiazide") >= 0 && unique.length > 1) {
+        unique.forEach((w) => { if (out.indexOf(w) < 0) out.push(w); });
+        return;
+      }
+      const ing = unique.join(" ");
       if (out.indexOf(ing) < 0) out.push(ing);
     });
     return out;
+  }
+
+  function nameHasTypedStrength(n) {
+    const s = String(n || "");
+    return /\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|g|ml|%|units?)\b/i.test(s)
+      || /\b\d+(?:\.\d+)?\s*[\/-]\s*\d+(?:\.\d+)?/i.test(s);
   }
 
   /** Dedupe key for a medication row: ingredients + form + strength. Never first-token only. */
@@ -411,6 +427,19 @@
         return false;
       });
       if (!hit) { out.push(d); return; }
+      const dStr = nameHasTypedStrength(d.name);
+      const hitStr = nameHasTypedStrength(hit.name);
+      if (dStr && !hitStr) {
+        // Incoming row has the entered strength; the existing one is name-only. Keep the
+        // strength name and its cells — never copy name-only T1 $0 onto 160-12.5.
+        hit.name = d.name;
+        hit.byPlanId = Object.assign({}, d.byPlanId || {});
+        if (d.screen) hit.screen = d.screen;
+        return;
+      }
+      if (hitStr && !dStr) {
+        return;
+      }
       if (ings.length > ingsOf(hit).length || (keepLotion(d.name) && !keepLotion(hit.name))) hit.name = d.name;
       else hit.name = preferredDrugName(hit.name, d.name);
       Object.keys(d.byPlanId || {}).forEach((id) => mergeDrugPlanStatus(hit.byPlanId || (hit.byPlanId = {}), id, d.byPlanId[id], null));
@@ -1370,6 +1399,7 @@
    */
   function formatMedCell(status, plan, opts) {
     if (!status || !status.verified) return "Confirm";
+    if (status.strengthNote || status.tierScope === "drug_level") return "Confirm";
     if (status.coverage === "not_covered") return "Not covered";
     if (!status.tier) return "Confirm";
     const showQl = opts && opts.showQl === true;
@@ -2480,18 +2510,34 @@
     }
     drugs = foldExportDrugs(settleBrandNotCovered(applyKnownGenericSuggestions(drugs, resolvedPlans)));
     // The on-screen Meds table is the truth (Paula Harris, 2026-10-13: the sheet said "Confirm in Sunfire" /
-    // "Not covered" where the screen said "check Medicare.gov").
+    // "Not covered" where the screen said "check Medicare.gov"). Chat rows and cells ARE the sheet
+    // when the table has real meds — extra lookup rows (generic follow-up, name-only combo) must not
+    // appear beside them (Yahoska, 2026-12-01).
     if (extra.chatTable && Array.isArray(extra.chatTable.meds) && extra.chatTable.meds.length) {
-      extra.chatTable.meds.forEach((m) => {
-        if (!m || isChatPromptDrugName(m.name)) return;
-        const key = drugIdentityKey(m.name);
-        let hit = drugs.find((d) => drugIdentityKey(d.name) === key);
-        if (!hit) { hit = { name: m.name, byPlanId: {} }; drugs.push(hit); }
-        hit.screen = m.byPlan;
-        // "Atorvastatin Calcium 80 mg": the screen shows the strength in the drug name, so the sheet does too.
-        if (m.name && hit.name && m.name.length > hit.name.length && m.name.toLowerCase().startsWith(String(hit.name).toLowerCase())) hit.name = m.name;
-      });
-      drugs = foldExportDrugs(drugs);
+      const chatMeds = extra.chatTable.meds.filter((m) => m && !isChatPromptDrugName(m.name) && !isNonDrugName(m.name) && !/^check name$/i.test(String(m.name || "")));
+      if (chatMeds.length) {
+        drugs = foldExportDrugs(chatMeds.map((m) => {
+          const key = drugIdentityKey(m.name);
+          const hit = drugs.find((d) => drugIdentityKey(d.name) === key
+            || (drugIngredients(d.name).length && drugIngredients(m.name).length
+              && drugIngredients(d.name).slice().sort().join("+") === drugIngredients(m.name).slice().sort().join("+")));
+          return {
+            name: m.name,
+            byPlanId: (hit && hit.byPlanId) || {},
+            screen: m.byPlan,
+          };
+        }));
+      } else {
+        extra.chatTable.meds.forEach((m) => {
+          if (!m || isChatPromptDrugName(m.name)) return;
+          const key = drugIdentityKey(m.name);
+          let hit = drugs.find((d) => drugIdentityKey(d.name) === key);
+          if (!hit) { hit = { name: m.name, byPlanId: {} }; drugs.push(hit); }
+          hit.screen = m.byPlan;
+          if (m.name && hit.name && m.name.length > hit.name.length && m.name.toLowerCase().startsWith(String(hit.name).toLowerCase())) hit.name = m.name;
+        });
+        drugs = foldExportDrugs(drugs);
+      }
     }
     const mineText = (Array.isArray(extra.userMessages) ? extra.userMessages.join("\n") : "") + "\n" + String(extra.latestUserText || "");
     const payload = {
@@ -3492,7 +3538,7 @@
     return lastUser;
   }
 
-  const CARRIER_ASK_RE = /\bdoc?to?r?s?'?\s*(?:health\s*care|healthcare|health|hc|plans?)\b|\bdrmax\b|\bdrselect\b|\bsol[iy]s\b|\b[cd]evoted\b|\bhumana\b|\baetna\b|\buhc\b|\bunited\s*health|\bmedicaremax\b|\bsimply\b|\bwell\s*care\b|\bcare\s*plus\b|\bflorida blue\b|\bhealth\s*sun\b/i;
+  const CARRIER_ASK_RE = /\bdoc?to?r?s?'?\s*(?:health\s*care|healthcare|health|hc|plans?|select)\b|\bdrs?\s*select\b|\bdrmax\b|\bdrselect\b|\bsol[iy]s\b|\b[cd]evoted\b|\bhumana\b|\baetna\b|\buhc\b|\bunited\s*health|\bmedicaremax\b|\bsimply\b|\bwell\s*care\b|\bcare\s*plus\b|\bflorida blue\b|\bhealth\s*sun\b/i;
   const PLAN_SET_VERB_RE = /\b(show|compare|instead|use|switch|swap|look at|what about|how about|wants?|prefers?|only|give me|pull|run|try|create|make|build|did you)\b/i;
 
   function switchesPlanSet(latest) {
@@ -3547,7 +3593,7 @@
     { re: /\bsimply\b/i, prefixes: ["H5422"] },
     { re: /\bwell\s*care\b/i, prefixes: ["H1032"] },
     { re: /\b(?:uhc|united\s*health)\b/i, prefixes: ["H1045", "H5420"] },
-    { re: /\bdoctors?\s+(?:healthcare|health\s*care|drmax|drselect|plan)/i, prefixes: ["H4140"] },
+    { re: /\bdoctors?\s+(?:healthcare|health\s*care|drmax|drselect|select|plan)|\bdrs?\s*select\b|\bdrselect\b/i, prefixes: ["H4140"] },
   ];
   function carrierPrefixesIn(text) {
     const t = String(text || "");

@@ -90,7 +90,8 @@ describe('Vilches-Olivera: "did you doctors plan?" is a Doctors HealthCare ask',
   it('carriersRequested reads doctors-plan / DrSelect without treating a removal as an ask', () => {
     assert.deepEqual(R.carriersRequested('did you doctors plan?'), ['Doctors HealthCare']);
     assert.deepEqual(R.carriersRequested('did you Doctors Healthcare?'), ['Doctors HealthCare']);
-    assert.ok(R.carriersRequested('check DrSelect for her PCP').includes('Doctors HealthCare'));
+    assert.deepEqual(R.carriersRequested('check DrSelect for her PCP'), []);
+    assert.equal(R.doctorsSelectAsked('check DrSelect for her PCP'), true);
     assert.deepEqual(R.carriersRequested('remove the doctors plan'), []);
   });
 });
