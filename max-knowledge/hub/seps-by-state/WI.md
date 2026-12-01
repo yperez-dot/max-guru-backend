@@ -1,7 +1,7 @@
 # SEP Tracker — WI
 
-7 entries from Agent Medicare Hub SEP snapshot (2026-10-05).
-Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
+7 entries from Agent Medicare Hub SEP snapshot (2026-12-01).
+Source: Agent Medicare Hub live sep-tracker-app.html (Aug 2026 refresh incl. FEMA xl entries)
 
 ## sep-wi-flooding-aug-2025 — Wisconsin - Flooding and Severe Weather
 - **status**: active
@@ -17,38 +17,7 @@ Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
 - **sep_window_raw**: Aug 9, 2025 – Dec 31, 2026
 - **incident_effective**: 2025-08-09
 - **incident_window_raw**: Aug 9, 2025 – ongoing
-- **days_until_expiry**: 87
-
-## sep-xl-wi-highwindshailan-202610 — Wisconsin — High Winds, Hail, and Tornadoes
-- **status**: active
-- **raw_status**: active
-- **entity**: Hub tracker
-- **declaration_name**: Wisconsin — High Winds, Hail, and Tornadoes
-- **disaster_types**: ["High Winds, Hail, and Tornadoes"]
-- **disaster_type_raw**: High Winds, Hail, and Tornadoes
-- **counties**: ["Forest","Outagamie","Vilas","Winnebago"]
-- **counties_raw**: Forest, Outagamie, Vilas, Winnebago Counties
-- **sep_effective**: 2026-07-27
-- **sep_termination**: 2026-10-31
-- **sep_window_raw**: July 27, 2026 – October 31, 2026
-- **incident_effective**: 2026-07-27
-- **incident_window_raw**: July 27, 2026 – ongoing
-- **days_until_expiry**: 26
-
-## sep-wi-flooding-apr-2026 — Wisconsin - Flooding and Severe Weather
-- **status**: expiring
-- **raw_status**: expiring
-- **entity**: Hub tracker
-- **declaration_name**: Wisconsin - Flooding and Severe Weather
-- **disaster_types**: ["Floods"]
-- **disaster_type_raw**: Floods
-- **counties**: ["STATEWIDE"]
-- **counties_raw**: ALL
-- **sep_effective**: 2026-04-13
-- **sep_termination**: 2026-08-31
-- **sep_window_raw**: Apr 13, 2026 – Aug 31, 2026
-- **incident_effective**: 2026-04-13
-- **incident_window_raw**: Apr 13, 2026 – ongoing
+- **days_until_expiry**: 30
 
 ## sep-lis-wi — Wisconsin — Dual / LIS PDP Monthly SEP
 - **status**: yearround
@@ -97,7 +66,7 @@ Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
 - **raw_status**: ended
 - **entity**: Hub tracker
 - **declaration_name**: Wisconsin - Energy Emergency 11/27/2025
-- **disaster_types**: ["Fuel Shortage","Other"]
+- **disaster_types**: ["Fuel Shortage", "Other"]
 - **disaster_type_raw**: Fuel Shortage;Other
 - **counties**: ["STATEWIDE"]
 - **counties_raw**: ALL
@@ -108,3 +77,33 @@ Source: Agent Medicare Hub live sep-tracker-app.html (runtime refresh: startup)
 - **incident_termination**: 2026-03-16
 - **incident_window_raw**: Nov 27, 2025 – Mar 16, 2026
 - **declaration_number**: 284, 283, 282
+
+## sep-wi-flooding-apr-2026 — Wisconsin - Flooding and Severe Weather
+- **status**: ended
+- **raw_status**: ended
+- **entity**: Hub tracker
+- **declaration_name**: Wisconsin - Flooding and Severe Weather
+- **disaster_types**: ["Floods"]
+- **disaster_type_raw**: Floods
+- **counties**: ["STATEWIDE"]
+- **counties_raw**: ALL
+- **sep_effective**: 2026-04-13
+- **sep_termination**: 2026-08-31
+- **sep_window_raw**: Apr 13, 2026 – Aug 31, 2026
+- **incident_effective**: 2026-04-13
+- **incident_window_raw**: Apr 13, 2026 – ongoing
+
+## sep-xl-wi-highwindshailan-202610 — Wisconsin — High Winds, Hail, and Tornadoes
+- **status**: ended
+- **raw_status**: ended
+- **entity**: Hub tracker
+- **declaration_name**: Wisconsin — High Winds, Hail, and Tornadoes
+- **disaster_types**: ["High Winds, Hail, and Tornadoes"]
+- **disaster_type_raw**: High Winds, Hail, and Tornadoes
+- **counties**: ["Forest", "Outagamie", "Vilas", "Winnebago"]
+- **counties_raw**: Forest, Outagamie, Vilas, Winnebago Counties
+- **sep_effective**: 2026-07-27
+- **sep_termination**: 2026-10-31
+- **sep_window_raw**: July 27, 2026 – October 31, 2026
+- **incident_effective**: 2026-07-27
+- **incident_window_raw**: July 27, 2026 – ongoing
