@@ -955,6 +955,43 @@ function comparisonAskText(messages, baseText) {
       if (block.current && !/^Her current plan:/m.test(lines.join('\n'))) lines.unshift(block.current);
       break;
     }
+    // "Doctors Select" / "drs select" / "dr select" / "DrSelect" lock to that named plan
+    // (H4140-023 DrSelect-SFL), never the whole Doctors HealthCare carrier / DrMax-Dade
+    // H4140-022 (Yahoska, 2026-12-01). Mixed with a named carrier (Humana) → shop that
+    // carrier and pin Select. "Doctors Health" stays a whole-carrier ask.
+    const lastUserIdx = msgs.map((x) => x && x.role).lastIndexOf('user');
+    // A keep-the-same-N-plans list (or 2+ typed IDs) that happens to say DrSelect-SFL H4140-023
+    // is that named set, not a Select-only lock that would drop DrMax H4140-022.
+    const typedIdsInMsg = [...String(t || '').matchAll(/\b([HR]\d{4}-\d{3}[A-Z]?)\b/gi)].map((x) => x[1].toUpperCase().slice(0, 9));
+    const selectIsListedId = typedIdsInMsg.length >= 2 || /\bkeep(?:ing)?\s+(?:the\s+)?same\b/i.test(t);
+    const selectPlan = i === lastUserIdx && !selectIsListedId && R.doctorsSelectAsked(t)
+      ? R.doctorsSelectPlanForCounty(R.countyFromAsk(t) || R.countyFromAsk(msgs.map(messageText).join('\n')))
+      : null;
+    if (selectPlan) {
+      const addOnly = /\b(?:add|include|plus|put)\b/i.test(t)
+        && !/\b(?:check|compare|show\s+me|show|search|look\s*up|look\s+at)\b/i.test(t);
+      if (!(addOnly && !carriers.length)) {
+        const unmatchedSelect = R.carriersUnresolved(t);
+        if (unmatchedSelect.length) lines.push(`Carriers not recognized: ${unmatchedSelect.join(' | ')}.`);
+        const current = currentPlanOf(msgs.slice(0, i + 1));
+        if (current.length && !/^Her current plan:/m.test(lines.join('\n'))) lines.unshift(`Her current plan: ${current.join(', ')}.`);
+        if (carriers.length) {
+          lines.push(`Carriers requested: ${carriers.join(', ')}.`);
+          lines.push(`Include plans: ${selectPlan.planId}.`);
+        } else {
+          const set = [];
+          const add = (p) => { if (p && p.planId && !set.some((x) => x.planId.slice(0, 9) === String(p.planId).slice(0, 9))) set.push(p); };
+          const nameOf = (id) => {
+            const row = gridRowFor(id, '');
+            return row ? (carrierKey(String(row.planName || '')) ? String(row.planName) : `${row.carrier || ''} ${row.planName || ''}`.trim()) : id;
+          };
+          current.forEach((id) => add({ planId: id, name: nameOf(id) }));
+          add(selectPlan);
+          lines.push(`Named plan set: ${set.map((pl) => `${pl.name} (${pl.planId})`).join('; ')}.`);
+        }
+        break;
+      }
+    }
     const addSet = require('./loadedWorkup').workupPlanAddSet(t, msgs.slice(0, i + 1));
     if (addSet.length) {
       if (addSet.added && addSet.added.length) lines.push(`Plans she added: ${addSet.added.join(', ')}.`);
@@ -1064,8 +1101,9 @@ function comparisonAskText(messages, baseText) {
       }
       if (idsNamed >= 2 || exclusive) break;
     }
-    // Unmatched names count on their own only in a "compare … to X" ask; otherwise next to a carrier she named.
-    const unmatched = carriers.length || /\bcompar/i.test(t) ? R.carriersUnresolved(t) : [];
+    // Unmatched names are always said, even with no recognized carrier and even in lowercase
+    // (Yahoska, 2026-12-01). Never invent a plan to fill the gap — keep the current / saved set.
+    const unmatched = R.carriersUnresolved(t);
     if (carriers.length || unmatched.length) {
       if (carriers.length) lines.push(`Carriers requested: ${carriers.join(', ')}.`);
       // A name she listed that matches no carrier is said, never dropped (Robin Forte, 2026-10-17).
@@ -1073,6 +1111,17 @@ function comparisonAskText(messages, baseText) {
       // Her current plan stays a column in a carrier ask (Doctors HealthCare dropped H1045-001 — Enrique, 2026-10-07).
       const current = currentPlanOf(msgs.slice(0, i + 1));
       if (current.length && !/^Her current plan:/m.test(lines.join('\n'))) lines.unshift(`Her current plan: ${current.join(', ')}.`);
+      if (unmatched.length && !carriers.length) {
+        const wkU = workupFacts(msgs.slice(0, i + 1));
+        const ids = (wkU && wkU.plans.length) ? wkU.plans : current;
+        if (ids.length && !lines.some((l) => /^Named plan set:/m.test(l))) {
+          const nm = (id) => {
+            const row = gridRowFor(id, '');
+            return row ? (carrierKey(String(row.planName || '')) ? String(row.planName) : `${row.carrier || ''} ${row.planName || ''}`.trim()) : id;
+          };
+          lines.push(`Named plan set: ${ids.map((id) => `${nm(id)} (${id})`).join('; ')}.`);
+        }
+      }
       break;
     }
     // A message that names plan IDs decides the columns — "lets do H5420-014, H4140-022, …" needs no verb.
@@ -2646,6 +2695,12 @@ function planNamesInAsk(text, county) {
     out.ids = [...new Set(typed)];
     return out;
   }
+  // "doctors select" / "drs select" / "DrSelect" are nicknames for H4140-023, not the grid
+  // marketing string "Doctors DrSelect-SFL".
+  if (R.doctorsSelectAsked(text)) {
+    const row = R.doctorsSelectPlanForCounty(county);
+    if (row && !out.ids.includes(row.planId) && !out.ids.includes(row.planId.slice(0, 9))) out.ids.push(row.planId);
+  }
   const segs = [...String(text || '').matchAll(PLAN_NAME_ASK_RE)].map((m) => m[1]);
   if (!segs.length) return out;
   const byName = new Map();
@@ -3034,9 +3089,17 @@ function selectComparison(doctors, askText, opts = {}) {
     named = [];
   }
   // Carrier ask ("show me Doctors HealthCare"): her current plan is still a column.
-  if (!Array.isArray(opts.named) && !wantsOther && carriers.length && !pinFromAsk.length) {
+  // Mixed carrier + named Select ("Humana and doctors select"): pin Include plans too, or
+  // H4140-023 would never join the Humana shop (Yahoska, 2026-12-01).
+  if (!Array.isArray(opts.named) && !wantsOther && carriers.length) {
     const current = (ask.match(/^Her current plan:\s*([^\n]+)$/m) || [])[1] || '';
-    pinFromAsk = [...current.matchAll(/\b([HR]\d{4}-\d{3}[A-Z]?)\b/gi)].map((m) => m[1].toUpperCase());
+    const include = (ask.match(/^Include plans:\s*([^\n]+)$/m) || [])[1] || '';
+    const ids = [...pinFromAsk];
+    for (const m of `${current} ${include}`.matchAll(/\b([HR]\d{4}-\d{3}[A-Z]?)\b/gi)) {
+      const id = m[1].toUpperCase();
+      if (!ids.some((x) => x.slice(0, 9) === id.slice(0, 9))) ids.push(id);
+    }
+    pinFromAsk = ids;
   }
   // Her current plan is a column in every table, including "only A, B, C / no other plans".
   if (!Array.isArray(opts.named) && !wantsOther && !pinFromAsk.length) {
@@ -3868,6 +3931,9 @@ function drugCell(row, unsureNotCovered, result, opts = {}) {
   const EXP = require('../artifacts/comparison-export.js');
   // Unresolved / typo'd names stay on the table as Confirm — never dropped, never a one-off 'check name' cell.
   if (result && result.nameCheck) return 'Confirm';
+  // Asked strength did not match a product: Confirm on that row. Never display a sibling
+  // product's tier as if it were the dose she entered (250/50 vs 50 mcg; 90 mcg HFA).
+  if ((row && row.strengthNote) || (result && result.strengthNote)) return 'Confirm';
   if (!row) return R.UNCHECKED;
   if (Array.isArray(row.strengths) && row.strengths.length > 1) {
     // Every strength answered and covered (different cost / QL): the split is real information, keep it.
@@ -3928,6 +3994,82 @@ function drugAnswers(r, med) {
   return R.sameDrug(drugNameOf(r), med) || Boolean(r && r.inputName && R.sameDrug(r.inputName, med));
 }
 
+const MED_STEM_FILLER = new Set(
+  'product nasal spray susp suspension inhalation aerosol hfa did you mean the a an of for and with oral tablet tablets tab tabs capsule capsules'.split(' ')
+);
+const MED_INGREDIENT_ALIASES = { hctz: 'hydrochlorothiazide', hct: 'hydrochlorothiazide', farxiga: 'dapagliflozin' };
+
+function canonicalMedTokens(name) {
+  const s = String(name || '').toLowerCase()
+    .replace(/[❓❔]/g, ' ')
+    .replace(/did you mean/g, ' ')
+    .replace(/\(([^)]+)\)/g, ' $1 ')
+    .replace(/\b\d+(?:\.\d+)?(?:\s*[\/-]\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|µg|ug|g|ml|iu|units?|%)?/gi, ' ')
+    .replace(/[^a-z\s]+/g, ' ');
+  const out = [];
+  for (const raw of s.split(/\s+/).filter(Boolean)) {
+    if (raw.length < 3 || MED_STEM_FILLER.has(raw)) continue;
+    const tok = MED_INGREDIENT_ALIASES[raw] || raw;
+    if (!out.includes(tok)) out.push(tok);
+  }
+  return out.sort();
+}
+
+function nameHasTypedStrength(n) {
+  const s = String(n || '');
+  return /\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|g|ml|%|units?)\b/i.test(s)
+    || /\b\d+(?:\.\d+)?\s*[\/-]\s*\d+(?:\.\d+)?/i.test(s);
+}
+
+function sameMedProduct(a, b) {
+  if (!a || !b) return false;
+  if (R.sameDrug(a, b)) return true;
+  const ta = canonicalMedTokens(a);
+  const tb = canonicalMedTokens(b);
+  if (!ta.length || !tb.length) return false;
+  return ta.join('+') === tb.join('+');
+}
+
+function medRowPriced(r) {
+  return [...(r.lookups || []), ...Object.values(r.byPlanId || {})].some(
+    (l) => l && l.verified && (l.tier != null || l.coverage === 'not_covered') && !l.strengthNote
+  );
+}
+
+function medRowScore(r) {
+  let s = 0;
+  if (!r.nameCheck) s += 8;
+  if (medRowPriced(r)) s += 16;
+  if ([...(r.lookups || []), ...Object.values(r.byPlanId || {})].some((l) => l && l.verified)) s += 4;
+  if (nameHasTypedStrength(r.inputName || drugNameOf(r))) s += 2;
+  if ([...(r.lookups || []), ...Object.values(r.byPlanId || {})].some((l) => l && l.strengthNote)) s -= 8;
+  return s;
+}
+
+/** One row per product: never Confirm next to a priced tier, never Confirm + Not confirmed. */
+function collapseMedLookups(drugResults) {
+  const list = (drugResults || []).filter(Boolean);
+  const groups = [];
+  for (const r of list) {
+    const name = r.inputName || drugNameOf(r) || (r.nameCheck && (r.nameCheck.input || r.nameCheck.suggestion)) || '';
+    const g = groups.find((x) => sameMedProduct(x.key, name) || sameMedProduct(drugNameOf(x.pick) || x.key, name));
+    if (!g) groups.push({ key: name, members: [r], pick: r });
+    else {
+      g.members.push(r);
+      if (nameHasTypedStrength(name) && !nameHasTypedStrength(g.key)) g.key = name;
+    }
+  }
+  return groups.map((g) => {
+    const members = g.members;
+    if (members.length === 1) return members[0];
+    const withStrength = members.filter((r) => nameHasTypedStrength(r.inputName || drugNameOf(r)));
+    const without = members.filter((r) => !nameHasTypedStrength(r.inputName || drugNameOf(r)));
+    // Entered strength is the product. Never fill that row from a name-only priced sibling.
+    const pool = withStrength.length && without.length ? withStrength : members;
+    return pool.slice().sort((a, b) => medRowScore(b) - medRowScore(a))[0];
+  });
+}
+
 /** Drop a ❓ did-you-mean row once she accepted the alias or a priced lookup answers it. */
 function dropSupersededNameChecks(drugResults, askText) {
   const list = (drugResults || []).filter(Boolean);
@@ -3973,13 +4115,13 @@ function medsTable(drugResults, plans, knownMeds = [], opts = {}) {
   }
   if (!plans.length) return '';
   const cellOpts = { showQl: opts.showQl === true };
-  drugResults = dropSupersededNameChecks(drugResults, opts.askText || '');
+  drugResults = collapseMedLookups(dropSupersededNameChecks(drugResults, opts.askText || ''));
   knownMeds = LW.applyMedSubstitutions(opts.askText || '', knownMeds || []);
   const rows = [];
   const seen = new Set();
   for (const r of drugResults || []) {
     const name = drugNameOf(r);
-    if (!name || seen.has(name.toLowerCase())) continue;
+    if (!name || [...seen].some((x) => sameMedProduct(x, name) || R.sameDrug(x, name))) continue;
     seen.add(name.toLowerCase());
     // "rasuvostatin" was looked up as rosuvastatin: the typed name is answered, not an unchecked row.
     if (r.inputName) seen.add(String(r.inputName).toLowerCase());
@@ -4013,7 +4155,7 @@ function medsTable(drugResults, plans, knownMeds = [], opts = {}) {
   }
   for (const m of knownMeds || []) {
     const name = String(m || '').trim();
-    if (!name || [...seen].some((x) => R.sameDrug(x, name))) continue;
+    if (!name || [...seen].some((x) => R.sameDrug(x, name) || sameMedProduct(x, name))) continue;
     seen.add(name.toLowerCase());
     rows.push(`| ${titleCase(name)} | ${plans.map(() => R.UNCHECKED).join(' | ')} |`);
   }
@@ -4128,7 +4270,7 @@ function renderedAnswerRaw(doctors, askText, opts = {}) {
   for (const f of (sel.flags || []).filter((x) => /confirmed at enrollment|^⚠️ Not offered in |^⚠️ [^:\n]+: no eligible plan|in Max's plan data|left out since you asked for|^Ranking left out /.test(x))) follow.push(f);
   // A carrier name she typed that matches no carrier: said, never dropped silently.
   const notRecognized = ((String(askText || '').match(/^Carriers not recognized:\s*([^\n]+?)\.?$/gm) || []).pop() || '').replace(/^Carriers not recognized:\s*/, '').replace(/\.$/, '');
-  for (const name of notRecognized.split(' | ').filter(Boolean)) follow.push(`⚠️ Couldn't match "${name}" to a carrier — not included. Tell me the carrier name and I'll add it.`);
+  for (const name of notRecognized.split(' | ').filter(Boolean)) follow.push(`⚠️ Couldn't match "${name}" to a carrier or plan — not included. Which carrier or plan did you mean?`);
   // A plan name two grid plans share ("Humana Choice Giveback" = H7617-110 and H7617-145): asked, never guessed.
   const unmatched = ((String(askText || '').match(/^Plan names not matched:\s*([^\n]+?)\.?$/gm) || []).pop() || '').replace(/^Plan names not matched:\s*/, '').replace(/\.$/, '');
   for (const x of unmatched.split(' | ').filter(Boolean)) {
@@ -4424,6 +4566,8 @@ module.exports = {
   doctorIsOrg,
   countsOf,
   medsTable,
+  collapseMedLookups,
+  sameMedProduct,
   dropSupersededNameChecks,
   dedupeDoctorRows,
   duplicateQuestions,

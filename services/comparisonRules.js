@@ -765,10 +765,38 @@ function medsFromAsk(askText) {
 
 // ─── carriers the agent asks for by name ("show me Doctors, Solis, Devoted") ──
 
+// Named Doctors Select product (H4140-023 DrSelect-SFL on the 2027 grid), not the whole Doctors
+// HealthCare carrier. "Doctors Select" / "drs select" / "dr select" / "DrSelect" lock to that plan
+// only — never also DrMax-Dade H4140-022 (Yahoska, 2026-12-01).
+const DOCTORS_SELECT_RE = /\b(?:doctors?|drs?)\s*[- ]?select(?:[- ]sfl)?\b|\bdrselect(?:[- ]sfl)?\b/i;
+function doctorsSelectAsked(text) {
+  // Marketing name glued to a typed contract-PBP is that ID, not a Select-only lock
+  // ("Keep the same 3 plans (… Doctors DrSelect-SFL H4140-023)").
+  const t = String(text || '')
+    .replace(/\b(?:doctors?\s+)?drselect(?:[- ]sfl)?\b[^.;\n]{0,32}\b[HR]\d{4}-\d{3}[A-Z]?\b/gi, ' ')
+    .replace(/\b[HR]\d{4}-\d{3}[A-Z]?\b[^.;\n]{0,32}\b(?:doctors?\s+)?drselect(?:[- ]sfl)?\b/gi, ' ');
+  return DOCTORS_SELECT_RE.test(t);
+}
+/** County's Doctors Select row (H4140-023 in Miami-Dade and Broward on the 2027 grid). */
+function doctorsSelectPlanForCounty(county) {
+  const rows = gridPlansForCounty(county || '');
+  const hits = rows.filter((g) => {
+    const id = String(g.planId || g.id || '').toUpperCase().slice(0, 9);
+    if (id === 'H4140-023') return true;
+    const nm = `${g.carrier || ''} ${g.planName || ''}`.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+    return /\bdrselect\b/.test(nm) && /doctors|h4140/.test(`${nm} ${id}`);
+  });
+  const g = hits.find((x) => String(x.planId || x.id).toUpperCase().slice(0, 9) === 'H4140-023') || hits[0];
+  if (!g) return null;
+  const planId = String(g.planId || g.id).toUpperCase();
+  const name = String(g.planName || '').trim() || planId;
+  return { planId, name };
+}
+
 const CARRIER_WORDS = [
-  // "doctors select" / "drs select" (Yahoska, 2026-12-01: "check her doctor on humana and on doctors select"
-  // was Humana-only — "select" is the DrSelect product nickname, not health/plan/drselect).
-  ['Doctors HealthCare', /\bdoc?to?r?s?'?\s*(?:health\s*care|healthcare|health|hc|plans?|select)\b|\bdrs?\s*select\b|\bdrmax\b|\bdrselect\b|(?:[,&]|\band\b|\bwith\b)\s*doctors\b(?!\s*:)(?!\s+(?:i|are|is|who|names?|lists?|here|below))|\bdoctors\s*,\s*(?:solis|care\s*plus|uhc|humana|devoted|aetna|simply|wellcare)/i],
+  // "Doctors Health" / "Doctors HealthCare" / "drmax" / "and doctors" = the whole carrier (both core
+  // HMOs). Select nicknames are a named-plan lock, not this regex (Yahoska, 2026-12-01).
+  ['Doctors HealthCare', /\bdoc?to?r?s?'?\s*(?:health\s*care|healthcare|health|hc|plans?)\b|\bdrmax\b|(?:[,&]|\band\b|\bwith\b)\s*doctors\b(?!\s*:)(?!\s+(?:i|are|is|who|names?|lists?|here|below))|\bdoctors\s*,\s*(?:solis|care\s*plus|uhc|humana|devoted|aetna|simply|wellcare)/i],
   ['Solis', /\bsol[iy]s\b/i],
   // "dvoted" / "devotd" / "devoed" (Gerry Cabrera, 2026-10-19: "add dvoted to the grid" added nothing).
   ['Devoted', /\b[cd]evoted\b|\bdevote\b|\bdvoted\b|\bdevot?e?d\b|\bdevoed\b|\bdeovted\b/i],
@@ -826,24 +854,37 @@ function carriersRejected(message) {
 }
 
 /**
- * Names in a carrier list that match no carrier ("Compare it to Doctors Health Plan and Xyz Care" -> ['Xyz Care']).
- * A named carrier is never dropped silently: Max says it could not match it (Robin Forte, 2026-10-17).
+ * Names in a carrier/plan list that match no carrier or named plan
+ * ("Compare it to Doctors Health Plan and Xyz Care" -> ['Xyz Care']).
+ * A named carrier or plan is never dropped silently: Max asks what she meant (Robin Forte, 2026-10-17;
+ * Yahoska, 2026-12-01 — lowercase "xyz care" / "doctors select" must not vanish either).
  */
-const LIST_LEAD_RE = /\b(?:compare|comparing|compared)\b[^.\n]*?\b(?:to|with|against|vs\.?|versus)\s+([^.;\n?!]+)|\b(?:show\s+me|add|include|what\s+about|how\s+about|also\s+check|check)\s+([^.;\n?!]+)/i;
-const NOT_A_CARRIER_RE = /^(?:it|her|his|them|that|this|the|a|an|plans?|current|other|others|another|same|doctors?|meds?|drugs?|both|all|one|ones|best|top|\d+|her\s+(?:current\s+)?plan|his\s+(?:current\s+)?plan|the\s+(?:current\s+)?plan|current\s+plan|ppos?|hmos?|d-?snps?|c-?snps?|gold|plus|zip|county|miami|broward|dade|network|in\s+network|cheaper|better|more|options?)$/i;
+const LIST_LEAD_RE = /\b(?:compare|comparing|compared)\b[^.\n]*?\b(?:to|with|against|vs\.?|versus)\s+([^.;\n?!]+)|\b(?:show\s+me|add|include|what\s+about|how\s+about|also\s+check|check|search|look\s*up|look\s+at)\s+([^.;\n?!]+)/i;
+const NOT_A_CARRIER_RE = /^(?:it|her|his|them|that|this|the|a|an|plans?|current|other|others|another|same|doctors?|pcp|providers?|meds?|drugs?|both|all|one|ones|best|top|\d+|her\s+(?:current\s+)?plan|his\s+(?:current\s+)?plan|the\s+(?:current\s+)?plan|current\s+plan|ppos?|hmos?|d-?snps?|c-?snps?|gold|plus|zip|county|miami|broward|dade|miami-?dade|network|in\s+network|cheaper|better|more|options?|something|anything|everything|someone|whatever|somewhere|heart|diabetes|chronic|advantage|complete|giveback|healthy|living|preferred|choice|honor|value|max|copays?|premiums?|benefits?|deductibles?|costs?|coverage|formulary|moop|otc|dental|vision|hearing)$/i;
 function carriersUnresolved(message) {
   const t = String(message || '').replace(/\b(?:doctors?|drs?|providers?)\s*:[^\n]*/gi, ' ');
   const m = t.match(LIST_LEAD_RE);
   if (!m) return [];
-  const list = (m[1] || m[2] || '').replace(/\b[HR]\d{4}-\d{3}[A-Z]?\b/gi, ' ');
+  // "what about the copays / benefits" is not a carrier list.
+  if (/\b(?:copays?|premiums?|benefits?|deductibles?|costs?|coverage|formulary|moop)\b/i.test(m[1] || m[2] || '')
+    && !/\b[HR]\d{4}-\d{3}/i.test(m[1] || m[2] || '')) return [];
+  // Strip the marketing name sitting on a typed ID ("Humana Gold Plus Diabetes & Heart H1036-121")
+  // so leftover words like "Heart" are never treated as an unrecognized carrier.
+  const list = (m[1] || m[2] || '')
+    .replace(/(?:[A-Za-z][A-Za-z0-9'’.+-]*\s+|[&+/]\s*){0,10}\b[HR]\d{4}-\d{3}[A-Z]?\b/gi, ' ')
+    .replace(/\b[HR]\d{4}-\d{3}[A-Z]?\b/gi, ' ');
   const out = [];
-  for (const raw of list.split(/,|\band\b|&|\bor\b|\//i)) {
-    const part = raw.replace(/\b(?:plans?|options?|too|also|instead|please|pls|for\s+her|for\s+him)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  for (const raw of list.split(/,|\band\b|&|\bor\b|\/|\bon\b|\bin\b/i)) {
+    let part = raw.replace(/\b(?:plans?|options?|too|also|instead|please|pls|for\s+her|for\s+him)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    part = part.replace(/^(?:on|in|with|for|to|the|her|his|their|a|an)\s+/i, '').trim();
     if (!part || part.length < 3 || NOT_A_CARRIER_RE.test(part)) continue;
-    if (/\b(?:dr|dra|doctora?|results?|table|grid|export|excel|pdf|meds?|drugs?|npi|zip)\b|'s\b|\d/i.test(part)) continue;
+    if (DOCTORS_SELECT_RE.test(part)) continue;
+    // A doctor reference ("her doctor", "Dr. Glinos"), not a carrier/plan nickname.
+    if (/^(?:doctors?|pcp|providers?)$/i.test(part)) continue;
+    if (/\b(?:dr|dra|doctora?)\.?\s+[A-Za-z]/i.test(part)) continue;
+    if (/\b(?:results?|table|grid|export|excel|pdf|meds?|drugs?|npi|zip)\b|'s\b|\d/i.test(part)) continue;
     if (CARRIER_WORDS.some(([, re]) => re.test(part) || re.test(`${part} plan`))) continue;
-    // Only something that reads like a name she typed (a capitalised word), not a sentence about the client.
-    if (!/^[A-Z]/.test(part) || part.split(' ').length > 4) continue;
+    if (!/[A-Za-z]{3,}/.test(part) || part.split(' ').length > 4) continue;
     out.push(part);
   }
   return out;
@@ -978,6 +1019,9 @@ module.exports = {
   sameDrug,
   exactDollars,
   CARRIER_WORDS,
+  DOCTORS_SELECT_RE,
+  doctorsSelectAsked,
+  doctorsSelectPlanForCounty,
   carriersRequested,
   carriersUnresolved,
   isOtcSupplement,

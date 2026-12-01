@@ -318,11 +318,20 @@ const SALT_ABBREVIATIONS = [
   [/\bsuccin\b\.?/gi, 'Succinate'],
   [/\btart\b\.?/gi, 'Tartrate'],
 ];
+const INGREDIENT_ABBREVIATIONS = [
+  [/\bhctz\b/gi, 'Hydrochlorothiazide'],
+  [/\bhct\b(?=\s|$)/gi, 'Hydrochlorothiazide'],
+];
 
 // Salt / form words that are not an active ingredient.
 const NON_INGREDIENT_WORDS = new Set(
-  'besy besylate hcl hydrochloride hbr hydrobromide sodium potassium calcium magnesium maleate mesylate succinate tartrate fumarate citrate sulfate acetate bromide phosphate hyclate monohydrate dihydrate trihydrate anhydrous oral tablet tablets tab tabs capsule capsules cap caps caplet caplets chewable solution suspension er xr xl sr dr cr la odt ec extended delayed immediate release hr mg mcg ml g unit units iu generic brand pen injector injection prefilled syringe kit'.split(' ')
+  'besy besylate hcl hydrochloride hbr hydrobromide sodium potassium calcium magnesium maleate mesylate succinate tartrate fumarate citrate sulfate acetate bromide phosphate hyclate monohydrate dihydrate trihydrate anhydrous oral tablet tablets tab tabs capsule capsules cap caps caplet caplets chewable solution suspension er xr xl sr dr cr la odt ec extended delayed immediate release hr mg mcg ml g unit units iu generic brand pen injector injection prefilled syringe kit product nasal spray susp'.split(' ')
 );
+const INGREDIENT_ALIASES = {
+  hctz: 'hydrochlorothiazide',
+  hct: 'hydrochlorothiazide',
+  farxiga: 'dapagliflozin',
+};
 
 /**
  * Active ingredients named in a drug string, in order:
@@ -332,12 +341,21 @@ function drugIngredients(raw) {
   const s = String(raw || '')
     .toLowerCase()
     .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\(([^)]+)\)/g, ' $1 ')
     .replace(/\b\d+(?:\.\d+)?(?:\s*[-/]\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|µg|ug|g|ml|iu|units?|%)?(?:\s*\/\s*(?:ml|act|hr|h))?\b/g, ' ');
   const out = [];
   for (const part of s.split(/\s*(?:\/|\+|-|&|,|\band\b|\bwith\b)\s*/)) {
-    const words = part.replace(/[^a-z\s]+/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !NON_INGREDIENT_WORDS.has(w));
+    const words = part.replace(/[^a-z\s]+/g, ' ').split(/\s+/)
+      .map((w) => INGREDIENT_ALIASES[w] || w)
+      .filter((w) => w.length > 2 && w !== 'and' && w !== 'with' && !NON_INGREDIENT_WORDS.has(w));
     if (!words.length) continue;
-    const ing = words.join(' ');
+    const unique = [];
+    for (const w of words) if (!unique.includes(w)) unique.push(w);
+    if (unique.includes('hydrochlorothiazide') && unique.length > 1) {
+      for (const w of unique) if (!out.includes(w)) out.push(w);
+      continue;
+    }
+    const ing = unique.join(' ');
     if (!out.includes(ing)) out.push(ing);
   }
   return out;
@@ -360,6 +378,7 @@ function drugCatalogQuery(raw) {
   let s = String(raw || '').trim();
   if (!s) return '';
   for (const [re, full] of SALT_ABBREVIATIONS) s = s.replace(re, full);
+  for (const [re, full] of INGREDIENT_ABBREVIATIONS) s = s.replace(re, full);
   const stripped = s
     .replace(/\b\d+(?:\.\d+)?\s*(mg|mcg|µg|ug|g|ml|iu|units?)\b/gi, ' ')
     .replace(/\b(oral|tablet|tablets|capsule|capsules|caplets?|tabs?|caps?|er|xr|cr|dr|odt|solution|suspension|cream|gel|ointment|extended[- ]release|immediate[- ]release)\b/gi, ' ')
@@ -859,16 +878,31 @@ function relatedRxnormConcepts(payload) {
 function queryProductHints(query) {
   const q = String(query || '').toLowerCase();
   const strengths = [];
-  const re = /(\d+(?:\.\d+)?)\s*(mg|mcg|g|unit|units|meq|%)\b/g;
+  const used = [];
+  const comboRe = /(\d+(?:\.\d+)?)\s*[\/-]\s*(\d+(?:\.\d+)?)(?:\s*[\/-]\s*(\d+(?:\.\d+)?))?(?:\s*(mg|mcg|µg|ug|g|unit|units|meq|%))?/g;
   let m;
-  while ((m = re.exec(q))) strengths.push({ value: m[1], unit: m[2] });
+  while ((m = comboRe.exec(q))) {
+    const unit = m[4] ? String(m[4]).replace(/µg|ug/i, 'mcg') : null;
+    strengths.push({ value: m[1], unit });
+    strengths.push({ value: m[2], unit });
+    if (m[3]) strengths.push({ value: m[3], unit });
+    used.push([m.index, m.index + m[0].length]);
+  }
+  const covered = (idx) => used.some(([a, b]) => idx >= a && idx < b);
+  const re = /(\d+(?:\.\d+)?)\s*(mg|mcg|g|unit|units|meq|%)\b/g;
+  while ((m = re.exec(q))) {
+    if (covered(m.index)) continue;
+    strengths.push({ value: m[1], unit: m[2] });
+  }
   let form = null;
-  if (/\b(tab|tabs|tablet|tablets)\b/.test(q)) form = 'tablet';
+  if (/\bhfa\b/.test(q)) form = 'hfa';
+  else if (/\b(tab|tabs|tablet|tablets)\b/.test(q)) form = 'tablet';
   else if (/\b(cap|caps|capsule|capsules)\b/.test(q)) form = 'capsule';
   else form = requestedForm(q);
   return {
     strengths,
     form,
+    combo: used.length > 0,
     // "Once-daily" / Gralise is the gastroretentive once-a-day gabapentin: a modified-release product, asked by name.
     er: /\b(er|xr|xl|cr|sr|la|extended|24\s*h(?:r|our)?|12\s*h(?:r|our)?|once[-\s]daily|gralise)\b/.test(q),
     dr: /\b(dr|delayed|ec|enteric)\b/.test(q),
@@ -897,7 +931,8 @@ function conceptProductTraits(name) {
   let form = null;
   if (/\btablet\b/.test(n)) form = 'tablet';
   else if (/\bcapsule\b/.test(n)) form = 'capsule';
-  else form = ['ointment', 'cream', 'gel', 'lotion', 'drops', 'patch'].find((f) => conceptHasForm(n, f)) || null;
+  else if (/\bhfa\b|inhalation aerosol|metered[\s-]?dose inhaler/.test(n)) form = 'hfa';
+  else form = ['ointment', 'cream', 'gel', 'lotion', 'drops', 'patch', 'hfa'].find((f) => conceptHasForm(n, f)) || null;
   return {
     strengths,
     form,
@@ -949,11 +984,19 @@ function missingStrengthCheck(query, concepts) {
 
 /** Query with the strength removed — the drug-level fallback for a strength that could not be matched. */
 function withoutStrength(query) {
-  return String(query || '').replace(/(\d+(?:\.\d+)?)\s*(mg|mcg|g|unit|units|meq|%)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  return String(query || '')
+    .replace(/(\d+(?:\.\d+)?)\s*[\/-]\s*(\d+(?:\.\d+)?)(?:\s*[\/-]\s*(\d+(?:\.\d+)?))?\s*(mg|mcg|g|unit|units|meq|%)?/gi, ' ')
+    .replace(/(\d+(?:\.\d+)?)\s*(mg|mcg|g|unit|units|meq|%)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function sameStrength(a, b) {
-  return Number(a.value) === Number(b.value) && a.unit === b.unit;
+  if (Number(a.value) !== Number(b.value)) return false;
+  const ua = String(a.unit || '').replace(/µg|ug/i, 'mcg');
+  const ub = String(b.unit || '').replace(/µg|ug/i, 'mcg');
+  if (!ua || !ub) return true;
+  return ua === ub;
 }
 
 /**
@@ -1200,8 +1243,30 @@ async function resolveMedicareGovNdcs({ drugName, ndc, hintNdc, strictName = fal
       dedup = ofForm;
     }
     // A strength no product has (typo): confirm at drug level and say so, never "unverified".
+    // Combo strengths (250/50, 160-12.5) and HFA+mcg asks must not fall back to a sibling
+    // product (50 mcg Advair, tablet albuterol) and display that tier as the entered dose.
+    const hintsNow = queryProductHints(query);
+    const exactProductAsked = Boolean(hintsNow.combo) || (hintsNow.form === 'hfa' && hintsNow.strengths.length > 0);
     strengthNote = missingStrengthCheck(query, dedup);
-    if (strengthNote) query = withoutStrength(query);
+    if (exactProductAsked) {
+      const exactHits = dedup.filter((c) => conceptMatchesQuery(c, query));
+      if (exactHits.length) {
+        dedup = exactHits;
+        strengthNote = null;
+      } else {
+        return {
+          strengthNote: strengthNote || { asked: String(query), nearest: [], available: [] },
+          ndcs: [],
+          moreExactNdcs: [],
+          exactNdcs: [],
+          rxcui: String(rxcui),
+          name: resolvedName,
+          error: 'strength_not_matched',
+        };
+      }
+    } else if (strengthNote) {
+      query = withoutStrength(query);
+    }
     let sorted = dedup
       .map((c, i) => ({ ...c, i, score: scoreRelatedConcept(c, query), exact: conceptMatchesQuery(c, query) }))
       .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score || a.i - b.i);
@@ -1701,6 +1766,7 @@ const BRAND_TO_GENERIC = {
   cozaar: 'Losartan',
   diovan: 'Valsartan',
   lyrica: 'Pregabalin',
+  farxiga: 'Dapagliflozin',
   xanax: 'Alprazolam',
   klonopin: 'Clonazepam',
   ativan: 'Lorazepam',
@@ -2292,6 +2358,12 @@ function toExportDrug(result) {
       [id, row && row.coverage === 'not_covered' ? { ...row, unsure: true } : row]
     )));
   }
+  const note = result.strengthNote || (result.lookups || []).map((l) => l && l.strengthNote).find(Boolean);
+  if (note && byPlanId) {
+    byPlanId = Object.fromEntries(Object.entries(byPlanId).map(([id, row]) => (
+      [id, row ? { ...row, strengthNote: row.strengthNote || note } : row]
+    )));
+  }
   return {
     name: generic && notCovered ? starBrandName(result.drugName) : result.drugName,
     ndc: result.ndc || '',
@@ -2307,7 +2379,9 @@ function toExportDrugs(result) {
   if (!result) return [];
   const brand = toExportDrug(result);
   const out = brand ? [brand] : [];
-  if (result.suggestedGeneric) {
+  // Extra generic row only when the brand is verified not covered (Lipitor* + atorvastatin).
+  // An unverified brand (Confirm) must not sit next to a priced generic of the same product.
+  if (result.suggestedGeneric && brandVerifiedNotCovered(result.lookups)) {
     const g = result.genericFollowup;
     out.push({
       name: `${result.suggestedGeneric} (generic)`,

@@ -223,7 +223,8 @@ describe('agent follow-ups (2026-10-06 replay: carriers by name, numbered answer
     assert.deepEqual(R.carriersRequested('Doctors: Juan Cedeno, Carlos Sosa. Suggest plans'), [], 'a doctor list is not a carrier ask');
     assert.deepEqual(R.carriersRequested('did you doctors plan?'), ['Doctors HealthCare']);
     assert.deepEqual(R.carriersRequested('did you check Doctors Healthcare / DrSelect?'), ['Doctors HealthCare']);
-    assert.deepEqual(R.carriersRequested('check her doctor on humana and on doctors select').sort(), ['Doctors HealthCare', 'Humana']);
+    assert.deepEqual(R.carriersRequested('check her doctor on humana and on doctors select'), ['Humana']);
+    assert.equal(R.doctorsSelectAsked('check her doctor on humana and on doctors select'), true);
     assert.deepEqual(R.carriersRequested('remove the doctors plan'), [], 'a drop is not a Doctors carrier ask');
   });
 

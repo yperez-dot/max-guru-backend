@@ -25,6 +25,7 @@ const FORM_WORDS = [
   ['drops', /^(?:drops?|gotas)$/i],
   ['patch', /^(?:patch|patches|parches?|transdermal)$/i],
   ['solution', /^(?:soln|solution|sol)$/i],
+  ['hfa', /^(?:hfa|inhaler)$/i],
 ];
 const NON_ORAL_FORMS = new Set(['ointment', 'cream', 'gel', 'lotion', 'drops', 'patch', 'solution']);
 // What an RxNorm product name says for each form.
@@ -38,6 +39,7 @@ const CONCEPT_FORM_RE = {
   drops: /\b(?:ophthalmic|otic)\b.*\b(?:solution|suspension|drops?)\b|\bdrops?\b/i,
   patch: /\btransdermal\b|\bpatch\b/i,
   solution: /\bsolution\b/i,
+  hfa: /\bhfa\b|inhalation aerosol|metered[\s-]?dose inhaler/i,
 };
 
 function formOfWord(word) {
@@ -70,6 +72,7 @@ function formLabel(form, asked = '') {
     case 'lotion': return 'topical lotion';
     case 'drops': return ear ? 'otic drops' : 'ophthalmic drops';
     case 'patch': return 'transdermal patch';
+    case 'hfa': return 'HFA inhaler';
     default: return '';
   }
 }
@@ -391,6 +394,16 @@ function edLabel(row) {
 const MED_SALT_WORDS = new Set(['maleate', 'tartrate', 'hydrochloride', 'hcl', 'sodium', 'potassium', 'calcium', 'magnesium', 'besylate', 'mesylate', 'succinate', 'citrate', 'sulfate', 'acetate', 'phosphate', 'fumarate', 'bromide', 'chloride', 'propionate', 'dipropionate', 'furoate', 'monohydrate', 'dihydrate', 'trihydrate']);
 const MED_FORM_WORDS = new Set(['solution', 'soln', 'sol', 'suspension', 'susp', 'drops', 'drop', 'tablet', 'tablets', 'tab', 'tabs', 'capsule', 'capsules', 'cap', 'caps', 'ophthalmic', 'opth', 'oph', 'cream', 'ointment', 'gel', 'lotion', 'lot', 'inhaler', 'injection', 'injectable', 'pen', 'oral', 'topical', 'transdermal', 'patch', 'patches']);
 const MED_JUNK_WORDS = new Set(['diprop', 'dipr', 'hr', 'hrs', 'hour', 'hours']);
+// Pharmacy / agent abbreviations that must match the catalog's full ingredient name.
+const INGREDIENT_ALIASES = {
+  hctz: 'hydrochlorothiazide',
+  hct: 'hydrochlorothiazide',
+  farxiga: 'dapagliflozin',
+};
+function canonicalIngredientToken(w) {
+  const k = String(w || '').toLowerCase().replace(/[^a-z]/g, '');
+  return INGREDIENT_ALIASES[k] || k;
+}
 const EYE_DRUG_RE = /\b(?:brimonidine|timolol|latanoprost|dorzolamide|travoprost|bimatoprost|brinzolamide|netarsudil|tafluprost)\b/i;
 const FORM_DISPLAY = { tab: 'tablet', tabs: 'tablet', tablets: 'tablet', tablet: 'tablet', cap: 'capsule', caps: 'capsule', capsules: 'capsule', capsule: 'capsule', cream: 'cream', ointment: 'ointment', gel: 'gel', lotion: 'lotion', lot: 'lotion', inhaler: 'inhaler', injection: 'injection', pen: 'pen', patch: 'patch', patches: 'patch', transdermal: 'patch', solution: 'solution', soln: 'solution', topical: 'topical' };
 
@@ -432,7 +445,12 @@ function medNameParts(raw) {
     return true;
   })).filter((ws) => ws.length);
   const salted = comps.map((ws) => ws.join(' '));
-  const ingredients = comps.map((ws) => ws.filter((w) => !MED_SALT_WORDS.has(w)).join(' ') || ws.join(' '));
+  const ingredients = comps.map((ws) => {
+    const mapped = ws.filter((w) => !MED_SALT_WORDS.has(w) && w !== 'and' && w !== 'with').map(canonicalIngredientToken).filter(Boolean);
+    const unique = [];
+    for (const tok of mapped) if (!unique.includes(tok)) unique.push(tok);
+    return unique.join(' ') || ws.join(' ');
+  });
   let form = '';
   if (forms.some((f) => /^(?:solution|soln|sol|drops?|ophthalmic|opth|oph)$/.test(f))) form = EYE_DRUG_RE.test(low) ? 'ophthalmic solution' : (forms.includes('suspension') || forms.includes('susp') ? 'suspension' : 'solution');
   else if (forms.includes('gel') && (forms.includes('topical') || /\btopical\b/.test(low))) form = 'topical gel';
@@ -498,6 +516,8 @@ async function normalizeMedName(raw, fetchImpl = fetch) {
 module.exports = {
   medNameIsMessy,
   medNameParts,
+  INGREDIENT_ALIASES,
+  canonicalIngredientToken,
   localMedDisplay,
   normalizeMedName,
   _medNameCache: medNameCache,
