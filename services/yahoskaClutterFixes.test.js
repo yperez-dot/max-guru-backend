@@ -224,17 +224,53 @@ describe('8. Not sure yet counts as answered; never re-ask', () => {
     assert.ok((sel.flags || []).some((f) => /D-SNP\/C-SNP plans left out until confirmed/.test(f)), (sel.flags || []).join('\n'));
   });
 
-  it('the quick-answer card records not sure and has no Confirm must-haves button', () => {
+  it('the quick-answer card records not sure and waits for Submit', () => {
     assert.match(HTML, /"Not sure yet", "Medicaid: not sure yet\."/);
     assert.match(HTML, /"Not sure yet", "C-SNP: not sure yet\."/);
+    assert.match(HTML, /data-testid="ws-must-confirm"/);
+    assert.match(HTML, />Submit</);
     assert.doesNotMatch(HTML, /Confirm must-haves/);
-    assert.doesNotMatch(HTML, /data-testid="ws-must-confirm"/);
+    assert.doesNotMatch(HTML, /starts by itself/);
   });
 
   it('COMPARISON_TABLE_RULES and SYSTEM_PROMPT forbid re-asking eligibility including not sure', () => {
     assert.match(R.COMPARISON_TABLE_RULES, /NEVER RE-ASK ELIGIBILITY/);
     const { SYSTEM_PROMPT } = require('./claude');
     assert.match(SYSTEM_PROMPT, /NEVER RE-ASK MEDICAID/);
+  });
+
+  it('toggling must-doctors does not start the comparison; Submit does, with every picked doctor', () => {
+    const toggle = HTML.slice(HTML.indexOf('const wsToggleMust ='), HTML.indexOf('const wsConfirmAnswers'));
+    assert.match(toggle, /mustPick: nextPick/);
+    assert.doesNotMatch(toggle, /wsRun/);
+    const answer = HTML.slice(HTML.indexOf('const wsAnswer ='), HTML.indexOf('const wsToggleMust'));
+    assert.doesNotMatch(answer, /wsRun/);
+    const confirm = HTML.slice(HTML.indexOf('const wsConfirmAnswers ='), HTML.indexOf('const wsFinish'));
+    assert.match(confirm, /a\.must = a\.mustPick\.slice\(\)/);
+    assert.match(confirm, /void wsRun\(id, a\)/);
+    assert.match(HTML, /onConfirm=\{\(\) => wsConfirmAnswers\(m\.wsId\)\}/);
+  });
+
+  it('C-SNP conditions are multi-select; No qualifying condition and Not sure yet stay exclusive', () => {
+    const src = HTML.slice(HTML.indexOf('const WS_CSNP_EXCLUSIVE'), HTML.indexOf('function wsQuestionsReady'));
+    const api = new Function(`${src}; return { WS_CSNP_EXCLUSIVE, wsToggleExclusiveMulti };`)();
+    assert.deepEqual(api.WS_CSNP_EXCLUSIVE, [0, 5]);
+    assert.deepEqual(api.wsToggleExclusiveMulti([], 1, api.WS_CSNP_EXCLUSIVE), [1]);
+    assert.deepEqual(api.wsToggleExclusiveMulti([1], 2, api.WS_CSNP_EXCLUSIVE), [1, 2]);
+    assert.deepEqual(api.wsToggleExclusiveMulti([1, 2], 1, api.WS_CSNP_EXCLUSIVE), [2]);
+    assert.deepEqual(api.wsToggleExclusiveMulti([1, 2], 0, api.WS_CSNP_EXCLUSIVE), [0]);
+    assert.deepEqual(api.wsToggleExclusiveMulti([0], 5, api.WS_CSNP_EXCLUSIVE), [5]);
+    assert.deepEqual(api.wsToggleExclusiveMulti([5], 1, api.WS_CSNP_EXCLUSIVE), [1]);
+    assert.match(HTML, /key === "csnp"/);
+    assert.match(HTML, /wsToggleExclusiveMulti\(prev\.csnp, idx, WS_CSNP_EXCLUSIVE\)/);
+  });
+
+  it('a workup reload restores answers on the card and never auto-runs', () => {
+    const open = HTML.slice(HTML.indexOf('const restored = window.MaxClientWorkups.restoreWorkspaceFromWorkup'), HTML.indexOf('if (recoveredNote) next.push'));
+    assert.match(open, /restored\.answers/);
+    assert.doesNotMatch(open, /wsRun/);
+    assert.doesNotMatch(open, /wsConfirmAnswers/);
+    assert.match(HTML, /conditions: conds/);
   });
 });
 

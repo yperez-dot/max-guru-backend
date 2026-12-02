@@ -749,6 +749,28 @@
     return String(text == null ? '' : text).replace(/\s*[·,;-]?\s*\(?cost (?:is )?(?:the )?same across (?:all )?strengths\)?/gi, '');
   }
 
+  function csnpIndicesFromEligibility(el) {
+    const src = el && typeof el === "object" ? el : {};
+    const c = String(src.csnp || src.csnpStatus || "").toLowerCase();
+    if (c === "none" || c === "no") return [0];
+    if (c === "unsure" || /not sure/.test(c)) return [5];
+    const conds = Array.isArray(src.conditions) ? src.conditions : [];
+    const mapped = [];
+    const seen = {};
+    conds.forEach((raw) => {
+      const s = String(raw || "").toLowerCase();
+      const i = /diabet/.test(s) ? 1 : (/chf|heart/.test(s) ? 2 : (/copd|lung/.test(s) ? 3 : (s ? 4 : null)));
+      if (i != null && !seen[i]) { seen[i] = true; mapped.push(i); }
+    });
+    if (mapped.length) return mapped;
+    if (c === "confirmed" || c === "yes") return [4];
+    if (/diabet/.test(c)) return [1];
+    if (/chf|heart/.test(c)) return [2];
+    if (/copd|lung/.test(c)) return [3];
+    if (src.csnpIndex != null) return Array.isArray(src.csnpIndex) ? src.csnpIndex.slice() : [src.csnpIndex];
+    return undefined;
+  }
+
   function answersFromEligibility(workup) {
     const el = (workup && workup.eligibility && typeof workup.eligibility === "object") ? workup.eligibility : {};
     const med = String(el.medicaid || el.medicaidStatus || "").toLowerCase();
@@ -757,14 +779,9 @@
         : med === "qmb" || /qmb/.test(med) ? 2
           : med === "slmb" || /slmb/.test(med) ? 3
             : med === "qi" || med === "msp" ? (med === "qi" ? 4 : 2)
-              : (el.medicaidIndex != null ? el.medicaidIndex : undefined);
-    const c = String(el.csnp || el.csnpStatus || "").toLowerCase();
-    const csnp = c === "none" || c === "no" ? 0
-      : /diabetes/.test(c) ? 1
-        : /chf|heart/.test(c) ? 2
-          : /copd|lung/.test(c) ? 3
-            : c === "confirmed" || c === "yes" ? 4
-              : (el.csnpIndex != null ? el.csnpIndex : undefined);
+              : (med === "unsure" || /not sure/.test(med) ? 5
+                : (el.medicaidIndex != null ? el.medicaidIndex : undefined));
+    const csnp = csnpIndicesFromEligibility(el);
     const names = Array.isArray(el.mustKeep) ? el.mustKeep : (typeof el.mustKeep === "string" && el.mustKeep ? el.mustKeep.split(/;|,/) : []);
     const docs = ((workup && workup.doctors) || []).map((d) => String((d && d.name) || d || "").toLowerCase());
     const mustPick = names.map((n) => docs.findIndex((d) => d && String(n).toLowerCase().trim() && d.indexOf(String(n).toLowerCase().trim()) >= 0)).filter((i) => i >= 0);
@@ -842,6 +859,7 @@
     sameClientLead,
     newestClientZip,
     workupZipLine,
+    csnpIndicesFromEligibility,
     answersFromEligibility,
     restoreWorkspaceFromWorkup,
   };

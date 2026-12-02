@@ -193,7 +193,32 @@ describe('Bug 11: reopening a saved workup restores the snapshot', () => {
     assert.equal(r.ws.stage, 'done');
     assert.equal(r.ws.result, workup.compareResult);
     assert.equal(r.answers.medicaid, 0);
-    assert.equal(r.answers.csnp, 0);
+    assert.deepEqual(r.answers.csnp, [0]);
+  });
+
+  it('restores Medicaid, multiple C-SNP conditions, and must-doctors without starting a job', () => {
+    const workup = {
+      id: 'june',
+      doctors: [{ name: 'Sheeta Gosh' }, { name: 'Coromoto Palermo' }, { name: 'Linda Green' }, { name: 'Jose Alvarez' }],
+      eligibility: {
+        medicaid: 'none',
+        csnp: 'confirmed',
+        conditions: ['diabetes', 'heart'],
+        mustKeep: ['Sheeta Gosh', 'Coromoto Palermo'],
+      },
+    };
+    const leftover = { stage: 'questions', answers: {} };
+    const r = CW.restoreWorkspaceFromWorkup(workup, leftover);
+    assert.equal(r.preferSnapshot, false);
+    assert.equal(r.ws, leftover);
+    assert.equal(r.ws.stage, 'questions');
+    assert.equal(r.answers.medicaid, 0);
+    assert.deepEqual(r.answers.csnp, [1, 2]);
+    assert.deepEqual(r.answers.mustPick, [0, 1]);
+    assert.equal(r.answers.must, undefined);
+    assert.ok(!r.ws.job);
+    assert.notEqual(r.ws.stage, 'starting');
+    assert.notEqual(r.ws.stage, 'running');
   });
 });
 
