@@ -53,7 +53,6 @@ const UNCHECKED = '❔ unchecked';
 // listed for this plan. Never shown for a failed or skipped check.
 const NOT_LISTED_CELL = '❌ Not in network (not listed)';
 const NOT_CONFIRMED_CELL = '❔ not confirmed';
-const CAREPLUS_BOTH_MISS_CELL = '❔ not in CarePlus directory or medicare.gov';
 // A lookup that ran out of time is not an answer: its own cell, never "not confirmed" (Yahoska, 2026-10-20).
 const TIMED_OUT_CELL = '⏱ timed out';
 const TIMED_OUT_LEGEND = '⏱ timed out = ran out of time, not an answer — re-checked automatically';
@@ -991,7 +990,6 @@ module.exports = {
   COMPARISON_TABLE_RULES,
   UNCHECKED,
   NOT_CONFIRMED_CELL,
-  CAREPLUS_BOTH_MISS_CELL,
   TIMED_OUT_CELL,
   TIMED_OUT_LEGEND,
   UNKNOWN_LEGEND,

@@ -2186,8 +2186,8 @@ const isHmoTab = (c) => String((c.grid && c.grid.type) || '').toUpperCase() === 
 // Doctors HealthCare: one network for every H4140 plan (Yahoska, 2026-10-07).
 // HealthSun: one 2027 directory covers its HMO plans in a county (Yahoska sent the PDF, 2026-10-07).
 const SINGLE_NETWORK_CARRIERS = ['Solis', 'CarePlus', 'Doctors HealthCare', 'HealthSun'];
-// A listing is plan-level In, a miss is never Out: CarePlus's PDF says "partial list"; HealthSun's
-// has no NPIs, so its match is by name and can miss a real listing.
+// A listing is plan-level In. A PDF-only miss is never Out (partial list / name match).
+// Both the PDF and medicare.gov checked and missed → Out (bothSourcesMiss).
 const PARTIAL_DIRECTORY_CARRIERS = ['CarePlus', 'HealthSun'];
 function isPartialDirectory(d, carrier) {
   if (!PARTIAL_DIRECTORY_CARRIERS.includes(carrier)) return false;
@@ -2296,6 +2296,7 @@ function namedPlanColumns(named, matrix, doctors) {
         ),
         partialDirectory: (isPartialDirectory(d, carrier) || incompleteGuest) && (dirDone || carrierWasAttempted(d, carrier)),
         orgCompleteMiss: carrier === 'HealthSun' && doctorIsOrg(d),
+        bothSourcesMiss: Boolean(net && net.bothSourcesMiss),
       });
       if (status === NS.STATUS.IN) col.in.push(who);
       else if (status === NS.STATUS.OUT) col.out.push(who);
@@ -2396,7 +2397,7 @@ function careplusFlag(docs) {
   const found = listed.length ? ` Listed in directory: ${listed.join('; ')}.` : '';
   const mgov = mgovListed.length ? ` Listed on medicare.gov: ${mgovListed.join('; ')}.` : '';
   const miss = bothMiss
-    ? ` ${bothMiss} not in CarePlus directory or medicare.gov.`
+    ? ` ${bothMiss} not in carrier directory or medicare.gov.`
     : (missed ? ` ${missed} not listed — the CarePlus PDF is a partial list, so that is "not confirmed", not Out; verify at CarePlusHealthPlans.com/FindCare.` : '');
   const blockedNote = blocked ? ' medicare.gov blocked, retry in a few min.' : '';
   const unch = unchecked ? ` ${unchecked} not checked (no 2027 CarePlus directory loaded for this county yet).` : '';
@@ -2595,7 +2596,7 @@ function cellCountText(cells) {
   const inN = cells.filter((c) => c === CELL.in).length;
   const star = cells.filter((c) => c === CELL.inCarrier).length;
   const outN = cells.filter((c) => c === CELL.out).length;
-  const nc = cells.filter((c) => c === R.NOT_CONFIRMED_CELL || c === R.CAREPLUS_BOTH_MISS_CELL).length;
+  const nc = cells.filter((c) => c === R.NOT_CONFIRMED_CELL).length;
   const tN = cells.filter((c) => c === R.TIMED_OUT_CELL).length;
   const unchecked = cells.length - inN - outN - nc - tN - star;
   const rest = [unchecked || (!nc && !tN) ? `${unchecked} unchecked` : '', nc ? `${nc} not confirmed` : '', tN ? `${tN} timed out` : ''].filter(Boolean).join(' · ');
@@ -2609,11 +2610,6 @@ function dentalRowCell(d, p) {
 }
 
 function careplusMissCell(d, p) {
-  const carrier = p.carrier || carrierKey(p.name);
-  if (carrier === 'CarePlus') {
-    const net = networkForCarrier(d, 'CarePlus');
-    if (net && net.bothSourcesMiss) return R.CAREPLUS_BOTH_MISS_CELL;
-  }
   return R.NOT_CONFIRMED_CELL;
 }
 

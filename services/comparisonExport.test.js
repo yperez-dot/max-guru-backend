@@ -2077,6 +2077,18 @@ describe('chat table and export cells match (HealthSun VitalCare + Solis + Human
     assert.equal(clinic.statuses[0], 'Not in network (not listed)');
   });
 
+  it('carrier directory + medicare.gov both missed is Out on a partial list', () => {
+    const miss = [{
+      doctorName: 'Mara Quinn',
+      networks: [{
+        carrier: 'HealthSun', inNetwork: false, status: 'checked', directoryStatus: 'checked',
+        partialList: true, bothSourcesMiss: true,
+      }],
+    }];
+    const person = exp.doctorsFromProviderLookups(miss, [healthsun])[0];
+    assert.equal(person.statuses[0], 'Not in network (not listed)');
+  });
+
   it('formatDrugCell carries HRM (PA 65+) and never drops it', () => {
     assert.match(
       exp.formatDrugCell({ verified: true, coverage: 'covered', tier: 1, costShare: '$0', pa: true, hrm: true }, healthsun),

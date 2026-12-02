@@ -9,8 +9,9 @@
  *
  * The PDF says "This is a partial list". So:
  *   - LISTED  → In (every CarePlus plan in that county shares the one directory).
- *   - not listed → "checked, not confirmed" — NEVER Out. When medicare.gov was also checked
- *     and also missed, the cell is "❔ not in CarePlus directory or medicare.gov" (still never ❌).
+ *   - not listed → "checked, not confirmed" unless medicare.gov was also checked
+ *     and also missed — then ❌ Not in network. If either source was not actually
+ *     checked (blocked, no county index, no NPI), stay ❔.
  *   - county with no index → unavailable (❔ unchecked).
  */
 
@@ -61,19 +62,7 @@ function careplusCheck({ firstName, middleName, lastName, zip } = {}) {
   return { status: 'checked', inNetwork: matches.length > 0, matches, county: key, asOf: county.asOf || null, partialList: true };
 }
 
-const CAREPLUS_PDF_URLS = {
-  miamiDade: 'https://assets.humana.com/is/content/humana/H1019FLHM01JG27pdf',
-  broward: 'https://assets.humana.com/is/content/humana/H1019FLHM01CG27pdf',
-  palmBeach: 'https://assets.humana.com/is/content/humana/H1019FLHM01IG27pdf',
-};
-
-function headerGet(res, name) {
-  const h = res && res.headers;
-  if (!h) return '';
-  if (typeof h.get === 'function') return h.get(name) || '';
-  const key = Object.keys(h).find((k) => k.toLowerCase() === String(name).toLowerCase());
-  return key ? String(h[key] || '') : '';
-}
+const { CAREPLUS_PDF_URLS, checkDirectoryPdfFreshness, startDirectoryPdfFreshnessCheck } = require('./directoryFreshness');
 
 function careplusIndexAsOfLabel() {
   const idx = loadIndex();
@@ -88,60 +77,13 @@ function careplusIndexAsOfLabel() {
   return uniq[0];
 }
 
-/**
- * HEAD the three Humana CarePlus PDFs and log when Last-Modified / ETag / size
- * drifted from the stored index. Does not rebuild — re-run
- * `python3 scripts/build_careplus_index.py`.
- */
-async function checkCareplusPdfFreshness({ fetchImpl } = {}) {
-  const impl = fetchImpl || fetch;
-  const idx = loadIndex();
-  const meta = idx.pdfMeta || {};
-  const changes = [];
-  for (const [key, url] of Object.entries(CAREPLUS_PDF_URLS)) {
-    try {
-      const res = await impl(url, { method: 'HEAD', headers: { 'User-Agent': 'MaxMedicareGuru/1.0' } });
-      const lastModified = headerGet(res, 'last-modified');
-      const etag = headerGet(res, 'etag') || null;
-      const contentLength = Number(headerGet(res, 'content-length') || 0) || null;
-      const stored = meta[key] || {};
-      const changed = Boolean(
-        (lastModified && stored.lastModified && lastModified !== stored.lastModified)
-        || (contentLength && stored.contentLength && Number(contentLength) !== Number(stored.contentLength))
-        || (etag && stored.etag && etag !== stored.etag)
-      );
-      if (changed) {
-        const storedAsOf = ((idx.counties || {})[key] || {}).asOf || null;
-        changes.push({ key, url, lastModified, contentLength, etag, storedAsOf, stored });
-        console.warn(`[careplus] ${key} PDF changed (Last-Modified ${lastModified || 'n/a'}, size ${contentLength || 'n/a'}) vs index asOf ${storedAsOf || 'n/a'}. Re-run python3 scripts/build_careplus_index.py`);
-      }
-    } catch (err) {
-      console.warn(`[careplus] ${key} PDF HEAD failed: ${(err && err.message) || err}`);
-    }
-  }
+async function checkCareplusPdfFreshness(opts = {}) {
+  const { changes } = await checkDirectoryPdfFreshness({ ...opts, carrier: 'careplus' });
   return changes;
 }
 
 function startCareplusPdfFreshnessCheck() {
-  const disabled = /^(0|false|off|no)$/i.test(String(process.env.CAREPLUS_PDF_CHECK_ENABLED || 'true'));
-  if (disabled) {
-    console.log('[careplus] PDF freshness check disabled via CAREPLUS_PDF_CHECK_ENABLED');
-    return;
-  }
-  const hours = Math.max(1, Number(process.env.CAREPLUS_PDF_CHECK_HOURS || 24));
-  const intervalMs = hours * 60 * 60 * 1000;
-  const startupDelayMs = Number(process.env.CAREPLUS_PDF_CHECK_STARTUP_DELAY_MS || 8000);
-  setTimeout(() => {
-    checkCareplusPdfFreshness().catch((err) => {
-      console.warn('[careplus] PDF freshness check failed:', (err && err.message) || err);
-    });
-  }, startupDelayMs);
-  setInterval(() => {
-    checkCareplusPdfFreshness().catch((err) => {
-      console.warn('[careplus] PDF freshness check failed:', (err && err.message) || err);
-    });
-  }, intervalMs).unref?.();
-  console.log(`[careplus] PDF freshness HEAD every ${hours}h (startup in ${startupDelayMs}ms)`);
+  startDirectoryPdfFreshnessCheck();
 }
 
 module.exports = {

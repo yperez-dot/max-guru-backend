@@ -1964,6 +1964,7 @@
         // HealthSun people and the CarePlus PDF name index stay Not confirmed (partial lists).
         if (/healthsun/i.test(String(net.carrier)) && missIsUnknown) return NETWORK_OUT;
         if (net.partialList === false || String(net.source || "").toLowerCase() === "findcare") return NETWORK_OUT;
+        if (net.bothSourcesMiss) return NETWORK_OUT;
         if (isPartialDirectoryCarrier(net.carrier) || net.partialList) continue;
         if (!missIsUnknown) return NETWORK_OUT;
       }

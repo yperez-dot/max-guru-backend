@@ -26,7 +26,7 @@ test('live search unreachable + her county PDF does not list the NPI: checked "n
     assert.strictEqual(r.inNetwork, false);
     assert.strictEqual(r.source, 'pdf_miss');
     assert.strictEqual(r.liveUnreachable, true);
-    assert.match(String(r.pdfAsOf), /October 1, 2026/);
+    assert.match(String(r.pdfAsOf), /November 1, 2026/);
     assert.deepStrictEqual(r.pdfCounties, ['Miami-Dade', 'Broward']);
   });
 });

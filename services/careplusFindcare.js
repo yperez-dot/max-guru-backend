@@ -8,8 +8,8 @@
  * A successful empty providersearch is out-of-network for that network.
  * Config / token / search failure is a failed check — never invent OON.
  * When guest fails, the 2027 county PDF index or medicare.gov Plan Compare (by NPI)
- * may still mark a listed doctor In (both are partial — a dual miss stays not
- * confirmed, never Out).
+ * may still mark a listed doctor In. Both checked and neither lists the doctor
+ * is ❌ Not in network. If either source was not actually checked, stay ❔.
  */
 
 const {
@@ -371,8 +371,9 @@ async function pdfAndMedicareGovFallback({
 
 /**
  * Look up one NPI in CarePlus's public Medicare Find Care guest directory.
- * Successful empty → Out. Guest failure → PDF or medicare.gov In if listed, else not confirmed
- * (never guessed Out). A dual miss is still ❔, never ❌.
+ * Successful empty → Out. Guest failure → PDF or medicare.gov In if listed.
+ * Both sources checked and neither lists the doctor → Out. If either source
+ * was not actually checked, stay not confirmed.
  */
 async function queryCareplusFindcare(npi, {
   zip = '33176',

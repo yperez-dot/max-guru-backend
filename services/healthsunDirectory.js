@@ -3,14 +3,15 @@
  *
  * HealthSun's live FHIR directory answers at carrier level only, so its plan cells read
  * "not confirmed". The 2027 Provider and Pharmacy Directory (one PDF for Miami-Dade, Broward and
- * Palm Beach, current as of Sep 4, 2026) has NO NPIs; scripts/build_healthsun_index.py turns its
+ * Palm Beach) has NO NPIs; scripts/build_healthsun_index.py turns its
  * alphabetical Provider Index into data/healthsun-directory-2027.json, scoped by county from the
  * page each entry points to. Match is by name (same rules as Solis / CarePlus: surname words +
  * first name), so "Rajdeep S. Gadh" never matches Dr. Rundeep Gadh.
  *
  *   - LISTED in the client's county → In (one directory covers the HealthSun HMO plans there).
- *   - not listed → "checked, not confirmed" — NEVER Out. A name match can miss a real listing
- *     (spelling, a nickname, a hyphenated surname), and a false Out loses the client's doctor.
+ *   - not listed in the PDF → "checked, not confirmed" unless medicare.gov was also checked
+ *     and also missed — then ❌ Not in network. If either source was not actually checked,
+ *     stay ❔. A name match can miss a real listing (spelling, a nickname).
  *   - county with no index / no county → unavailable (❔ unchecked).
  */
 

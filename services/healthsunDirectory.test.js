@@ -58,6 +58,15 @@ describe('HealthSun plan columns: listed → In, not listed → not confirmed, n
     assert.equal(col.notConfirmed.length, 1);
   });
 
+  it('directory + medicare.gov both checked and missed → Out', () => {
+    const d = doc('Bruce Kava', {
+      inNetwork: false, status: 'checked', directoryStatus: 'checked', bothSourcesMiss: true, partialList: true,
+    });
+    const [col] = namedPlanColumns(plan, [], [d]);
+    assert.equal(col.out.length, 1);
+    assert.equal(col.notConfirmed.length, 0);
+  });
+
   it('directory checked even though the live FHIR call failed → still not confirmed, never Out', () => {
     const d = doc('Bruce Kava', { inNetwork: false, status: 'failed', directoryStatus: 'checked' }, { failed: ['HealthSun (FHIR)'] });
     const [col] = namedPlanColumns(plan, [], [d]);

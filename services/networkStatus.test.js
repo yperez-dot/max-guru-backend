@@ -26,4 +26,13 @@ describe('network status enum', () => {
       directoryFinished: true, carrierHit: false, partialDirectory: true,
     }), STATUS.NOT_CONFIRMED);
   });
+
+  it('both directory and medicare.gov checked and missed is Out even on a partial list', () => {
+    assert.equal(planNetworkStatus({
+      directoryFinished: true, carrierHit: false, partialDirectory: true, bothSourcesMiss: true,
+    }), STATUS.OUT);
+    assert.equal(planNetworkStatus({
+      directoryFinished: true, carrierHit: false, partialDirectory: true, bothSourcesMiss: false,
+    }), STATUS.NOT_CONFIRMED);
+  });
 });

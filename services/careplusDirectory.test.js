@@ -247,7 +247,7 @@ describe('CarePlus PDF + medicare.gov dual source (Yahoska, 2026-12-02)', () => 
     };
   }
 
-  it('Dr. Michael A Diamond: both sources empty → ❔ not in CarePlus directory or medicare.gov, never ❌', async () => {
+  it('Dr. Michael A Diamond: both sources empty → ❌ Not in network', async () => {
     const result = await queryCareplusFindcare(diamond.npi, {
       ...diamond,
       medicareGovLookup: async () => ({ checked: true, listedPlanIds: [] }),
@@ -257,11 +257,12 @@ describe('CarePlus PDF + medicare.gov dual source (Yahoska, 2026-12-02)', () => 
     assert.deepEqual(result.outOfNetworkPlans, []);
     const docs = [doctorFrom(result, 'Michael A Diamond', { npi: diamond.npi })];
     const [col] = namedPlanColumns([{ planId: 'H1019-006', name: 'CarePlus CareOne Plus' }], [], docs);
-    assert.deepEqual(col.out, []);
-    assert.deepEqual(col.notConfirmed, ['Michael A Diamond']);
+    assert.deepEqual(col.out, ['Michael A Diamond']);
+    assert.deepEqual(col.notConfirmed, []);
     const table = gridTable(docs, [col]);
-    assert.match(table, /❔ not in CarePlus directory or medicare.gov/);
-    assert.doesNotMatch(table, /❌/);
+    assert.match(table, /❌ Not in network/);
+    assert.doesNotMatch(table, /❔ not in CarePlus directory or medicare.gov/);
+    assert.match(careplusFlag(docs), /not in carrier directory or medicare.gov/);
   });
 
   it('medicare.gov lists the NPI on H1019-006 → ✅ In (source medicare.gov), not the other CarePlus column', async () => {
