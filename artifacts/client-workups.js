@@ -458,10 +458,12 @@
     if (el.medicaid === "none") lines.push("No Medicaid.");
     else if (el.medicaid === "full") lines.push("Full Medicaid" + (el.levels && el.levels.length ? " (" + el.levels.join(", ") + ")" : "") + ".");
     else if (el.medicaid === "msp") lines.push(el.levels && el.levels.length ? "MSP only: " + el.levels.join(", ") + "." : "MSP only.");
+    else if (el.medicaid === "unsure") lines.push("Medicaid: not sure yet.");
     if (el.csnp === "confirmed") {
       const conds = Array.isArray(el.conditions) && el.conditions.length ? el.conditions.join(", ") : "yes";
       lines.push("C-SNP qualifying condition confirmed: " + conds + ".");
     } else if (el.csnp === "none") lines.push("No C-SNP qualifying condition.");
+    else if (el.csnp === "unsure") lines.push("C-SNP: not sure yet.");
     if (el.mustKeep) lines.push("Must-keep doctors: " + el.mustKeep + ".");
     if (w.showQl === true) lines.push("Show quantity limits.");
     return lines.join("\n");

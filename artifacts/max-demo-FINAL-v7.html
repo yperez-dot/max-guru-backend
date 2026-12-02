@@ -662,7 +662,7 @@
 
   function isChatPromptDrugName(name) {
     const s = String(name || "");
-    return /[❓❔]|did you mean|check name|not a drug name|check spelling|name not confirmed|auto-corrected, verify/i.test(s);
+    return /[❓❔]|did you mean|check name|not a drug name|check spelling|name not confirmed|auto-corrected, verify|\(from '/i.test(s);
   }
 
   function isNonDrugName(name) {
@@ -4810,10 +4810,12 @@
     if (el.medicaid === "none") lines.push("No Medicaid.");
     else if (el.medicaid === "full") lines.push("Full Medicaid" + (el.levels && el.levels.length ? " (" + el.levels.join(", ") + ")" : "") + ".");
     else if (el.medicaid === "msp") lines.push(el.levels && el.levels.length ? "MSP only: " + el.levels.join(", ") + "." : "MSP only.");
+    else if (el.medicaid === "unsure") lines.push("Medicaid: not sure yet.");
     if (el.csnp === "confirmed") {
       const conds = Array.isArray(el.conditions) && el.conditions.length ? el.conditions.join(", ") : "yes";
       lines.push("C-SNP qualifying condition confirmed: " + conds + ".");
     } else if (el.csnp === "none") lines.push("No C-SNP qualifying condition.");
+    else if (el.csnp === "unsure") lines.push("C-SNP: not sure yet.");
     if (el.mustKeep) lines.push("Must-keep doctors: " + el.mustKeep + ".");
     if (w.showQl === true) lines.push("Show quantity limits.");
     return lines.join("\n");
@@ -8361,9 +8363,7 @@ function CompareResult({ result, onExport }) {
                     {result.medsLegend || "T = tier · ⚠️ confirm = read not covered, check the exact product in Sunfire · ❔ unchecked = never checked · ❔ not confirmed = checked, no result"}
                   </div>
                 )}
-                {result.hasQl && !result.showQl && (
-                  <div data-testid="ql-offer" style={{ fontSize: 12.5, color: "var(--plum)", marginTop: 8 }}>Show quantity limits?</div>
-                )}
+                {/* Quantity limits: chip on the newest export card only. */}
                 {onExport && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
                   <button onClick={() => void onExport("excel")} style={btn(true)}>Export Excel</button>
                   <button onClick={() => void onExport("pdf")} style={btn(false)}>Export PDF</button>
@@ -8395,11 +8395,11 @@ function CompareFollowUp({ result, askedEligibility }) {
 const WS_STORE_KEY = "max_ws_v1";
 const WS_MEDICAID = [
   ["No Medicaid / no MSP", "No Medicaid"], ["Full Medicaid", "Full Medicaid"], ["MSP: QMB", "Medicaid: QMB"],
-  ["MSP: SLMB", "Medicaid: SLMB"], ["MSP: QI", "Medicaid: QI"], ["Not sure yet", ""],
+  ["MSP: SLMB", "Medicaid: SLMB"], ["MSP: QI", "Medicaid: QI"], ["Not sure yet", "Medicaid: not sure yet."],
 ];
 const WS_CSNP = [
   ["No qualifying condition", "No C-SNP"], ["Diabetes", "has diabetes"], ["Heart failure / CHF", "has CHF"],
-  ["COPD / chronic lung", "has COPD"], ["Other qualifying condition", "C-SNP: yes"], ["Not sure yet", ""],
+  ["COPD / chronic lung", "has COPD"], ["Other qualifying condition", "C-SNP: yes"], ["Not sure yet", "C-SNP: not sure yet."],
 ];
 
 function loadWsStore() {
@@ -8581,9 +8581,6 @@ function ClientWsCard({ ws, onSubmit, onAnswer, onToggleMust, onExport, onCancel
                   border: a.must === "none" ? "1px solid var(--plum)" : "1px solid var(--line)", background: a.must === "none" ? "var(--plum)" : "#fff", color: a.must === "none" ? "#fff" : "var(--plum)",
                 }}>None are a must</button>
               </div>
-              {Array.isArray(a.mustPick) && a.mustPick.length > 0 && !Array.isArray(a.must) && (
-                <div style={{ marginTop: 8 }}><button data-testid="ws-must-confirm" onClick={() => onAnswer("must", a.mustPick)} style={queueBtn(true)}>Confirm must-haves</button></div>
-              )}
             </div>
           )}
           <div style={{ marginTop: 10, fontSize: 12, color: "var(--muted)" }}>As soon as everything above is answered, the comparison starts by itself.</div>
@@ -9362,12 +9359,12 @@ function App() {
       else if (el.medicaid === "msp") {
         const lvl = (el.levels || []).join(" ");
         answers.medicaid = /QI/i.test(lvl) ? 4 : /SLMB/i.test(lvl) ? 3 : 2;
-      }
+      } else if (el.medicaid === "unsure") answers.medicaid = 5;
       if (el.csnp === "none") answers.csnp = 0;
       else if (el.csnp === "confirmed") {
         const cond = ((el.conditions || [])[0] || "").toLowerCase();
         answers.csnp = cond === "diabetes" ? 1 : (cond === "heart" || cond === "chf") ? 2 : cond === "lung" ? 3 : 4;
-      }
+      } else if (el.csnp === "unsure") answers.csnp = 5;
       setWs(workup.id, { id: workup.id, workupId: workup.id, stage: "questions", rawText, fields, answers, name: fields.clientName, error: "" });
       setWs("new", { busy: false, error: "" });
       // A full new request on a name that already has a workup must be processed as THIS ask
@@ -9413,8 +9410,8 @@ function App() {
     if (!cur || cur.stage !== "questions") return;
     const answers = { ...(cur.answers || {}), [key]: idx };
     setWs(id, { answers });
-    const medicaidDone = answers.medicaid != null && !!(WS_MEDICAID[answers.medicaid] && WS_MEDICAID[answers.medicaid][1]);
-    const csnpDone = answers.csnp != null && !!(WS_CSNP[answers.csnp] && WS_CSNP[answers.csnp][1]);
+    const medicaidDone = answers.medicaid != null && !!(WS_MEDICAID[answers.medicaid] && WS_MEDICAID[answers.medicaid][1] !== undefined);
+    const csnpDone = answers.csnp != null && !!(WS_CSNP[answers.csnp] && WS_CSNP[answers.csnp][1] !== undefined);
     const mustDone = !wsNeedsMust(cur.fields) || answers.must != null;
     if (medicaidDone && csnpDone && mustDone) void wsRun(id, answers);
   };
@@ -9423,9 +9420,13 @@ function App() {
     const cur = wsMapRef.current[id];
     if (!cur || cur.stage !== "questions") return;
     const a = cur.answers || {};
-    const pick = Array.isArray(a.mustPick) ? a.mustPick : [];
+    const pick = Array.isArray(a.must) ? a.must.slice() : (Array.isArray(a.mustPick) ? a.mustPick.slice() : []);
     const nextPick = pick.includes(idx) ? pick.filter((x) => x !== idx) : [...pick, idx];
-    setWs(id, { answers: { ...a, mustPick: nextPick, must: undefined } });
+    const answers = { ...a, mustPick: nextPick, must: nextPick.length ? nextPick : undefined };
+    setWs(id, { answers });
+    const medicaidDone = answers.medicaid != null && !!(WS_MEDICAID[answers.medicaid] && WS_MEDICAID[answers.medicaid][1]);
+    const csnpDone = answers.csnp != null && !!(WS_CSNP[answers.csnp] && WS_CSNP[answers.csnp][1]);
+    if (medicaidDone && csnpDone && answers.must != null) void wsRun(id, answers);
   };
 
   const wsFinish = async (id, job) => {
@@ -10041,8 +10042,6 @@ function App() {
     if (Array.isArray(done.toolResults)) sessionToolResultsRef.current = [...sessionToolResultsRef.current, ...done.toolResults];
     const more = [{ role: "assistant", content: parts.grid, time: nowLabel(), recheckOf: id }];
     if (parts.followUp) more.push({ role: "assistant", content: parts.followUp, time: nowLabel(), followUpOf: true });
-    const lastTable = lastComparisonExportRef.current;
-    if (lastTable && (lastTable.plans || []).length) more.push(tableOffer(lastTable));
     setMessages(prev => { const next = [...prev, ...more]; messagesRef.current = next; return next; });
   };
 
@@ -10481,11 +10480,16 @@ function App() {
             <div key={i} className="max-fade" style={{ display: "flex", justifyContent: "flex-start", gap: 8, marginBottom: 10 }}>
               <Avatar size={30} />
               <div style={{ maxWidth: "72%", display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+                {messages.slice(i + 1).some((x) => x && x.role === "offer" && x.content === "export") ? (
+                  <button data-testid="offer-export-link" onClick={() => { const exp = window.MaxComparisonExport; void runComparisonExport("excel", typeof exp.historyForExportOffer === "function" ? exp.historyForExportOffer(messagesRef.current, m) : messagesRef.current, m.plans || [], { doctors: m.doctors || [], drugs: m.drugs || [], clientName: m.clientName || "", sobBenefits: m.sobBenefits || {}, toolResults: (m.tableId && exportSnapshotsRef.current[m.tableId]) || sessionToolResultsRef.current, rememberedPlans: m.plans || [], planSetFixed: (m.plans || []).length > 0 }); }}
+                    style={{ padding: "4px 0", border: "none", background: "none", color: "var(--plum)", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "var(--font)", textDecoration: "underline" }}>
+                    Export
+                  </button>
+                ) : (
                 <div className="max-export-scroll" style={{ padding: "12px 14px", borderRadius: 16, borderTopLeftRadius: 4, background: "rgba(255,255,255,0.88)", color: "var(--ink)", fontSize: 14.5, lineHeight: 1.5, border: "1px solid var(--line)", maxWidth: "100%" }}>
                   <div style={{ marginBottom: 10 }}>Want this comparison as Excel or PDF?</div>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    {!messages.slice(i + 1).some((x) => x && x.role === "offer" && x.content === "export") &&
-                      !messages.slice(0, i).some((x) => x && x.role === "user" && String(userMessageText(x.content) || "").trim() === "Show benefits for these plans") &&
+                    {!messages.slice(0, i).some((x) => x && x.role === "user" && String(userMessageText(x.content) || "").trim() === "Show benefits for these plans") &&
                       !(() => { const prev = [...messages.slice(0, i)].reverse().find((x) => x && x.role === "assistant"); return Boolean(prev && window.MaxComparisonExport.hasOpenQuestions(userMessageText(prev.content))); })() && (
                     <button data-testid="show-benefits" onClick={() => send("Show benefits for these plans")}
                       style={{ padding: "8px 14px", borderRadius: 10, border: "1px solid var(--line)", background: "rgba(255,255,255,0.8)", color: "var(--plum)", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "var(--font)" }}>
@@ -10512,6 +10516,7 @@ function App() {
                     </button>
                   </div>
                 </div>
+                )}
                 <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>{m.time}</div>
               </div>
             </div>

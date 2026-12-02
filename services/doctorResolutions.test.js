@@ -213,7 +213,7 @@ test('plan removal matches the current table: exact applies, a typo is asked, no
 test('a med RxNorm auto-corrected is priced with a verify note, not re-asked as Did you mean', () => {
   const drugs = [{ drugName: 'famotidine', inputName: 'famotdidine', nameCorrection: { from: 'famotdidine', to: 'famotidine' }, lookups: [], byPlanId: {} }];
   const out = N.renderedAnswer([{ doctorName: 'A B', requestedName: 'A B', byPlanId: {} }], 'Jorge, 33156, meds: famotdidine. Compare H5420-014 and H1036-054C', { drugs });
-  assert.match(out, /famotdidine → famotidine \(auto-corrected, verify\)/);
+  assert.match(out, /famotidine \(from 'famotdidine'\)/);
   assert.doesNotMatch(out, /Did you mean famotidine/);
 });
 

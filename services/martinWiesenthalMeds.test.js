@@ -261,7 +261,7 @@ test('full meds table: one row per drug and form, correction shown, ED label, PA
   const rows = text.split('\n').filter((l) => /^\| /.test(l) && !/^\| (Doctor|Drug)\b/.test(l));
   const medRows = rows.filter((l) => /esomeprazole|rosuvastatin|tadalafil|trazodone|acyclovir/i.test(l));
   assert.equal(medRows.length, 6, medRows.join('\n'));
-  assert.ok(medRows.some((l) => l.startsWith('| rasuvostatin → rosuvastatin (auto-corrected, verify) |')), medRows.join('\n'));
+  assert.ok(medRows.some((l) => l.startsWith("| rosuvastatin (from 'rasuvostatin') |")), medRows.join('\n'));
   assert.ok(medRows.some((l) => /^\| acyclovir oral tablet \|/i.test(l)), medRows.join('\n'));
   assert.ok(medRows.some((l) => /^\| acyclovir topical ointment \|/i.test(l)), medRows.join('\n'));
   // No strength typed: tadalafil splits by strength on CarePlus (only 5 mg and the PAH 20 mg are covered).

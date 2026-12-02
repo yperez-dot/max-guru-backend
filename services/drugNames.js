@@ -6,7 +6,7 @@
 // "acyclovir tablets & ointment" was priced as one oral tablet. Names now resolve against
 // RxNorm generic / ingredient names first:
 //   exact RxNorm name          → use it
-//   one close RxNorm match     → use it, flagged "rasuvostatin → rosuvastatin (auto-corrected, verify)"
+//   one close RxNorm match     → use it, flagged "rosuvastatin (from 'rasuvostatin')"
 //   competing ingredients / low confidence / no match → do not price; ask "did you mean …?"
 // Every correction is shown, so a name can never silently land on another drug or class.
 

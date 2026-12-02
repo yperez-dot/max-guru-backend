@@ -312,7 +312,8 @@ describe('no exact doctor match → closest real doctors, never "send the NPI"',
   it('asks which doctor, listing the closest real ones — no NPI request', () => {
     const sel = n.selectComparison([missing, ghost, doc('Juan D Cedeno', 'JUAN DIEGO CEDENO', '1043665177', [], [])], 'Client ZIP 33172. No Medicaid. No C-SNP. Doctors: Carlos Sosa, John Mortyko, Juan D Cedeno.', { answered: true });
     const q = sel.questions.find((x) => /No exact match/.test(x));
-    assert.match(q, /"Carlos Sosa" — closest: Glenda Sosa, MD \(Internal Medicine, Nephrology, Miami, NPI \d{10}\); Andres Fernando Sosa, MD/);
+    assert.match(q, /"Carlos Sosa" — closest: Glenda Sosa, MD \(Internal Medicine, Nephrology, Miami, NPI \d{10}\)/);
+    assert.doesNotMatch(q, /Andres Fernando Sosa/);
     assert.match(q, /"John Mortyko" — not found\. Spelling, or specialty \/ office\?/);
     assert.match(q, /"Carlos Sosa = Dr\. Full Name"\.$/);
     assert.doesNotMatch(sel.questions.join(' '), /send (me )?the NPI|if you have NPIs/i);

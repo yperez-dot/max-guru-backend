@@ -318,7 +318,7 @@
 
   function isChatPromptDrugName(name) {
     const s = String(name || "");
-    return /[❓❔]|did you mean|check name|not a drug name|check spelling|name not confirmed|auto-corrected, verify/i.test(s);
+    return /[❓❔]|did you mean|check name|not a drug name|check spelling|name not confirmed|auto-corrected, verify|\(from '/i.test(s);
   }
 
   function isNonDrugName(name) {

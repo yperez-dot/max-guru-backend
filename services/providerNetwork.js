@@ -38,7 +38,7 @@ const careplusDirectory = require('./careplusDirectory');
 const CAREPLUS_LABEL = 'CarePlus';
 const CAREPLUS_COUNTY = careplusDirectory.COUNTY_LABEL;
 const CAREPLUS_UNAVAILABLE = { status: 'unavailable', inNetwork: false, matches: [], plans: [], outOfNetworkPlans: [], partialList: true, error: 'unavailable' };
-const CAREPLUS_SKIPPED = { status: 'skipped', inNetwork: false, matches: [], plans: [], outOfNetworkPlans: [], partialList: false, error: null, source: 'skipped' };
+const CAREPLUS_SKIPPED = { status: 'skipped', inNetwork: false, matches: [], plans: [], outOfNetworkPlans: [], partialList: true, error: null, source: 'skipped' };
 // HealthSun: name match against the 2027 directory PDF index (no NPIs). Listed → In; not listed →
 // not confirmed, never Out (services/healthsunDirectory.js).
 const healthsunDirectory = require('./healthsunDirectory');
@@ -1077,7 +1077,8 @@ async function lookupProviderNetwork(toolInput = {}, context = {}) {
     && require('./comparisonRules').carriersRequested(latestText).length > 0;
   // "Search all Dade Core plans for Dr X": one doctor, every core plan in the county — the server list, not a single-doctor dump.
   const Nscope = require('./doctorPlanNarrow');
-  const coreAllAsk = Nscope.CORE_ALL_RE.test(latestText) || Nscope.acceptedInNetworkSearchOffer(context.messages || []);
+  const coreAllAsk = Nscope.CORE_ALL_RE.test(latestText) || Nscope.FIND_ALL_PLANS_RE.test(latestText)
+    || Nscope.acceptedInNetworkSearchOffer(context.messages || []);
   const tableMode = !carrierOnlyFollowup && (coreAllAsk || doctors.length > 1 || /\b[HR]\d{4}-\d{3}/i.test(latestText) || Boolean(toolInput.planId) || (Array.isArray(toolInput.planIds) && toolInput.planIds.length > 0));
   // A loaded workup with saved meds + ONE doctor she just named (Paula Harris, 2026-10-08): still the full comparison —
   // the meds are priced here, so Max never asks for meds she already has.
@@ -1148,7 +1149,8 @@ async function lookupProviderNetwork(toolInput = {}, context = {}) {
     // A same-network twin ("Also checked: H4140-023 = same doctor results as H4140-022") gets its own drug
     // prices too: the export lists it as a column, and its meds read "Unverified" when only the lead plan was priced
     // (Candy Winfrey, 2026-10-13). Doctors are shared; tiers can differ between plan benefit packages.
-    const planIds = [...new Set([...chosen.columns.map((c) => c.planId), ...(chosen.sameNetwork || []).map((x) => x.plan.planId)])];
+    const twinIds = chosen.named ? [] : (chosen.sameNetwork || []).map((x) => x.plan.planId);
+    const planIds = [...new Set([...chosen.columns.map((c) => c.planId), ...twinIds])];
     if (planIds.length) {
       const { lookupFormularyCached } = require('./compareJobs'); // lazy: compareJobs requires this file
       const year = Number(common.year) || Number(UHC_PLAN_YEAR) || 2027;

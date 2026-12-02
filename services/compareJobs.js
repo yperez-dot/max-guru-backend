@@ -524,9 +524,9 @@ const LEVELS = ['FBDE', 'QMB+', 'SLMB+', 'QMB', 'SLMB', 'QI', 'QDWI'];
 
 function normalizeEligibility(e, noMedicaid) {
   const src = e && typeof e === 'object' ? e : {};
-  const medicaid = noMedicaid ? 'none' : (['full', 'msp', 'none'].includes(src.medicaid) ? src.medicaid : 'unknown');
-  const levels = medicaid === 'none' ? [] : (Array.isArray(src.levels) ? src.levels : []).map((l) => String(l).toUpperCase()).filter((l) => LEVELS.includes(l));
-  const csnp = ['confirmed', 'none'].includes(src.csnp) ? src.csnp : 'unknown';
+  const medicaid = noMedicaid ? 'none' : (['full', 'msp', 'none', 'unsure'].includes(src.medicaid) ? src.medicaid : 'unknown');
+  const levels = medicaid === 'none' || medicaid === 'unsure' ? [] : (Array.isArray(src.levels) ? src.levels : []).map((l) => String(l).toUpperCase()).filter((l) => LEVELS.includes(l));
+  const csnp = ['confirmed', 'none', 'unsure'].includes(src.csnp) ? src.csnp : 'unknown';
   return { medicaid, levels, csnp };
 }
 
@@ -536,11 +536,13 @@ function eligibilityText(e) {
   if (e.medicaid === 'none') parts.push('No Medicaid.');
   if (e.medicaid === 'full') parts.push(`Full Medicaid${e.levels.length ? ` (${e.levels.join(', ')})` : ''}.`);
   if (e.medicaid === 'msp') parts.push(e.levels.length ? `MSP only: ${e.levels.join(', ')}.` : 'MSP only.');
+  if (e.medicaid === 'unsure') parts.push('Medicaid: not sure yet.');
   if (e.csnp === 'confirmed') {
     const cond = Array.isArray(e.conditions) && e.conditions.length ? e.conditions.join(', ') : 'yes';
     parts.push(`C-SNP qualifying condition confirmed: ${cond}.`);
   }
   if (e.csnp === 'none') parts.push('No C-SNP qualifying condition.');
+  if (e.csnp === 'unsure') parts.push('C-SNP: not sure yet.');
   return parts.join(' ');
 }
 
@@ -789,6 +791,7 @@ async function runJob(job, { lookupOneDoctor = lookupDoctor, lookupRx = lookupFo
     const medsFull = medsTable(drugs, columns, input.meds, { showQl, askText });
     job.result.medsTable = quietRestrictionMarks(medsFull);
     job.result.legend = LEGEND + (columns.some((p) => (p.inCarrier || []).length) ? ` · ${IN_STAR_LEGEND}` : '');
+    job.result.compactLegend = require('./comparisonRules').COMPACT_LEGEND;
     job.result.medsLegend = medsLegendFor(medsFull, { showQl });
     job.result.showQl = showQl;
     job.result.hasQl = require('./doctorPlanNarrow').medsHaveQuantityLimits(drugs, columns);
@@ -806,7 +809,7 @@ async function runJob(job, { lookupOneDoctor = lookupDoctor, lookupRx = lookupFo
     };
     job.result.sameNetwork = sel.sameNetwork.map((x) => ({ planId: x.plan.planId, name: x.plan.name, sameAs: x.twin.planId, diff: x.diff }));
     job.result.flags = [...sel.flags, ...strengthNotes(drugs, planIds)];
-    if (job.result.hasQl && !showQl) job.result.flags.push(require('./comparisonRules').QL_OFFER);
+    // Quantity-limit offer is a chip on the newest export card only — never a compare-card line.
     job.result.questions = [...(sel.questions || []), ...duplicateQuestions(sel.doctors || doctorStructs).filter((q) => !(sel.questions || []).includes(q))];
     job.result.notConfirmed = doctorStructs.filter((d) => !['done', 'partial'].includes(d.status)).map((d) => d.requestedName);
     // toolResults in the shape the Excel/PDF export already reads.

@@ -26,6 +26,7 @@ test('"Drop MedicareMax H5420-001" drops a plan, not UnitedHealthcare (no other-
   assert.deepEqual(R.carriersRejected('Remove Humana Gold Plus, keep the rest'), []);
   assert.deepEqual(R.carriersRejected('drop humana'), ['Humana']);
   assert.deepEqual(R.carriersRejected('no UHC please'), ['UnitedHealthcare']);
+  assert.deepEqual(R.carriersRejected('No careplus, I want Devoted C-SNP ENHANCED H1290-067'), ['CarePlus']);
   const fu = N.comparisonFollowUp(msgs);
   assert.ok(!fu || !/another carrier/.test(fu.reason), fu && fu.reason);
 });

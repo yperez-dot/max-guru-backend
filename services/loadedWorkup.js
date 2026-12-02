@@ -64,6 +64,7 @@ function workupFacts(msgs) {
       /^MSP only.*$/m,
       /^C-SNP qualifying condition confirmed:.*$/m,
       /^No C-SNP qualifying condition\.?$/m,
+      /^C-SNP:\s*not sure(?: yet)?\.?$/m,
       /^Must-keep doctors:.*$/m,
       /^Show quantity limits\.?$/m,
     ]) {
@@ -72,8 +73,13 @@ function workupFacts(msgs) {
     }
     const showQl = /Show quantity limits/i.test(t);
     const eligibility = {
-      medicaid: /^No Medicaid/m.test(t) ? 'none' : /^Full Medicaid|^Medicaid:\s+full/im.test(t) ? 'full' : /^MSP only|^Medicaid:\s+MSP/im.test(t) ? 'msp' : 'unknown',
-      csnp: /^C-SNP qualifying condition confirmed/m.test(t) ? 'confirmed' : /^No C-SNP qualifying condition/m.test(t) ? 'none' : 'unknown',
+      medicaid: /^No Medicaid/m.test(t) ? 'none'
+        : /^Medicaid:\s*not sure/im.test(t) ? 'unsure'
+        : /^Full Medicaid|^Medicaid:\s+full/im.test(t) ? 'full'
+        : /^MSP only|^Medicaid:\s+MSP/im.test(t) ? 'msp' : 'unknown',
+      csnp: /^C-SNP qualifying condition confirmed/m.test(t) ? 'confirmed'
+        : /^C-SNP:\s*not sure/im.test(t) ? 'unsure'
+        : /^No C-SNP qualifying condition/m.test(t) ? 'none' : 'unknown',
     };
     return { doctors, plans, zip, current, npis, intakeLines, showQl, eligibility };
   }
@@ -249,17 +255,16 @@ const currentPlanOf = (msgs) => N().currentPlanOf(msgs);
 
 function workupPlanAddSet(text, msgs) {
   const t = String(text || '').replace(/\b([HR]\d{4})-(\d{1,3})(?:-\d)?(?=[^\dA-Za-z-]|$)/gi, (m, a, b) => `${a.toUpperCase()}-${b.padStart(3, '0')}`);
-  // The plans she is adding to: her saved workup's plans plus the columns of Max's last table (what she was looking
-  // at). "CAN YOU PLEASE RUN THIS SEARCH FOR HUMANA PPO Humana Choice H7617-107 AND … H7617-110" on a chat whose
-  // table showed UHC H5420-001, Humana H1036-054C and DrMax H4140-022 adds two columns to those three
-  // (Robert and Andrea, 2026-10-19: the model re-sent the old table and the two Humana PPOs never ran).
-  // A saved workup with comparison plans keeps its own list (a stale or wrong column on the last table never comes
-  // back — Gerry Cabrera's CarePlus H1019-121); the last table's columns are the base only when nothing else is saved.
+  // The plans she is adding to: columns of the newest assistant table in THIS thread when one exists.
+  // Saved workup Plans is the base only when there is no table yet. An older table's columns never
+  // come back (Gerry Cabrera) — lastTablePlanIds already reads only the newest table.
   const wk0 = workupFacts(msgs);
   const shown = lastTablePlanIds(msgs);
   const wk = wk0 ? { ...wk0, plans: wk0.plans.slice() } : (shown.length ? { plans: [], current: currentPlanOf(msgs) } : null);
-  const savedOthers = wk ? wk.plans.filter((id) => !(wk.current || []).some((c) => String(c).toUpperCase().slice(0, 9) === String(id).toUpperCase().slice(0, 9))) : [];
-  if (wk && !savedOthers.length) wk.plans = [...wk.plans, ...shown.filter((id) => !wk.plans.some((x) => x.slice(0, 9) === id.slice(0, 9)))];
+  if (wk && shown.length) {
+    const cur = wk.current || currentPlanOf(msgs) || [];
+    wk.plans = currentPlanFirst(shown.slice(), cur);
+  }
   if (!wk || !wk.plans.length || KEEP_EXACT_RE.test(t)) return [];
   const county = R.countyFromAsk(msgs.map(messageText).join('\n'));
   const rows = R.gridPlansForCounty(county);
