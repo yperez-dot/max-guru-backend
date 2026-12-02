@@ -55,8 +55,12 @@
    * lower, ALL CAPS, or inverted ("aLLAF") → "Allaf"; "McDonald", "DelPar", "O'Neil" and initials stay as typed; a
    * surname particle after the first word stays lowercase ("Mario del Cid").
    */
+  /** "Sheeta Ghosh's" → "Sheeta Ghosh". Leaves O'Shea / O'Neil alone (capital after the apostrophe). */
+  function stripPossessive(s) {
+    return String(s || '').replace(/([A-Za-zÀ-ÿ])['’]s\b/g, '$1');
+  }
   function displayPersonName(name) {
-    const words = String(name || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+    const words = stripPossessive(String(name || '')).replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
     return words.map((w, i) => {
       const letters = w.replace(/[^A-Za-zÀ-ÿ]/g, '');
       if (!letters) return w;
@@ -121,7 +125,7 @@
 
   // ─── search form ─────────────────────────────────────────────────────────
   function cleanDoctorQuery(name) {
-    let s = String(name || '').replace(/\s+/g, ' ').trim();
+    let s = stripPossessive(String(name || '')).replace(/\s+/g, ' ').trim();
     if (!s || /^\d{10}$/.test(s)) return s;
     // "Dr.Armando Rivero" — a dotted title may be glued to the name (Victor Rocha, 2026-10-08).
     s = s.replace(/^(?:(?:dra?s?|mr|mrs|ms)\.\s*|(?:dra?s?|doctor|mr|mrs|ms)\s+)/i, '');
@@ -150,7 +154,7 @@
   }
   function parseName(fullName) {
     if (!fullName || typeof fullName !== 'string') return {};
-    let cleaned = fullName.trim();
+    let cleaned = stripPossessive(fullName).trim();
     cleaned = cleaned.replace(TITLE_RE, '');
     cleaned = cleaned.replace(/\s+at\s+.+$/i, '');
     cleaned = cleaned.replace(/,?\s+(MD|DO|NP|PA|RN|APRN|DDS|DMD|DPM|OD|DC|PharmD|PhD|ARNP)\.?$/i, '').trim();
@@ -245,7 +249,7 @@
 
   return {
     CRED_TOKEN_RE, CREDENTIAL_RE, DEGREE_TOKEN_RE, SPECIALTY_HINT_RE, ORG_HINT_RE, ORG_NAME_RE, ROLE_WORDS_RE, SURNAME_PARTICLES,
-    titleCase, nameCase, displayPersonName, stripTitle, stripDegreeSuffix, cleanName,
+    titleCase, nameCase, displayPersonName, stripPossessive, stripTitle, stripDegreeSuffix, cleanName,
     looksLikeOrganization, looksLikeOrganizationDisplay, isOrganizationName,
     cleanDoctorQuery, parseName,
     joinedParticleSplits, splitParticleJoins, surnameVariants, surnameKey, compoundLastName,

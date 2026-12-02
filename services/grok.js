@@ -2,7 +2,7 @@
 const { TOOLS, processTool } = require('./claude');
 const { callAnthropic } = require('./anthropicChat');
 const { countImagesInMessages, normalizeMessages } = require('./chatImages');
-const { fallbackAnswer, narrowingAnswered, comparisonAskText, comparisonFollowUp, enforceRenderedTable, sameDoctorName, looseSameDoctor } = require('./doctorPlanNarrow');
+const { fallbackAnswer, narrowingAnswered, comparisonAskText, comparisonFollowUp, enforceRenderedTable, enforceImplantAnswer, implantCoverageAnswer, sameDoctorName, looseSameDoctor } = require('./doctorPlanNarrow');
 const { conversationAskText } = require('./planYear');
 const {
   shouldAutoLookupComparisonSob,
@@ -182,9 +182,11 @@ function fallbackFromToolResults(collected, askText = '', messages = []) {
     .filter((t) => t.tool === 'lookup_formulary' && t.output && t.output.byPlanId)
     .map((t) => t.output);
   const body = fallbackAnswer(doctors, askText, { answered: narrowingAnswered(messages), drugs });
+  const implantNote = implantCoverageAnswer(messages);
+  const withImplants = implantNote ? enforceImplantAnswer(body, implantNote) : body;
   // The tables are built from finished lookups and are the answer — no "ran out
   // of chat wait" footer. A doctor that didn't finish already shows ❔ in the table.
-  return body;
+  return withImplants;
 }
 
 async function mapConcurrent(items, limit, worker) {
@@ -341,6 +343,15 @@ async function passThroughChat({ system, messages, processToolFn, deadlineMs }) 
   // A comparison follow-up ("show me Doctors, Solis, Devoted", "1. no 2. … 3. yes") must
   // re-run the comparison. The model sometimes answers from its own previous reply instead,
   // which silently drops the carriers / answers — so the server runs it before the model does.
+  const implantNote = implantCoverageAnswer(messages);
+  if (implantNote) {
+    apiMessages.push({
+      role: 'user',
+      content:
+        'Required THEI 2027 grid implant coverage. Copy this side-by-side. Do not auto-add the extra county plans; offer to add them. Never say only one plan covers implants when others in the county do.\n'
+        + implantNote,
+    });
+  }
   const followUp = comparisonFollowUp(messages);
   if (followUp && toolTimeLeft() >= 15000) {
     console.log(`[AutoTool/${CONFIG.provider}] comparison follow-up: ${followUp.reason}; ${followUp.doctors.length} doctors, ZIP ${followUp.zip || '?'}`);
@@ -576,6 +587,7 @@ async function passThroughChat({ system, messages, processToolFn, deadlineMs }) 
     .find((t) => t && t.tool === 'lookup_provider_network' && t.output && t.output.rendered);
   const table = lastRendered || (rendered && rendered.output.rendered) || '';
   if (table) text = enforceRenderedTable(text, table);
+  if (implantNote) text = enforceImplantAnswer(text, implantNote);
   const out = chatResult({ lastData, text, collectedToolResults, usageCalls, deadlineHit: false });
   // The page saves this list as the workup's doctors (replace, not merge): corrections and removals stick.
   // With the NPIs she resolved ("Priscila Escalona" → Priscilla Gabriela Escalona Villasmil, NPI 1174811400), so the saved

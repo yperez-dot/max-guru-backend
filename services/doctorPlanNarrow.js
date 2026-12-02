@@ -413,14 +413,16 @@ function doctorEqualsCorrections(text) {
   const out = [];
   // Several corrections in one message, comma-separated ("A = B, MD (…, NPI …) , C = D, MD (…)"): a comma outside the
   // parentheses that starts another "X = Y" is a new correction (Martha Muraglia, 2026-10-20: only the first applied).
-  for (const seg of String(text || '').split(/\n|;(?![^()]*\))|,(?![^()]*\))(?=[^,=→()]*(?:=|→|->))/)) {
+  for (const seg of String(text || '').split(/\n|;(?![^()]*\))|,(?![^()]*\))(?=\s*(?:and\s+)?(?:(?:dr|dra|doctor|doctora)\.?\s+)?[A-Za-zÀ-ÿ'’.-]+(?:\s+[A-Za-zÀ-ÿ'’.-]+){0,5}?\s*(?:=|→|->|\bis\s+(?:actually\s+|the\s+)?(?:(?:dr|dra|doctor|doctora)\.?\s+)?[A-ZÀ-Ý]))/)) {
     const mm = seg.match(/^\s*(?:\d+[.)]\s*)?(?:and\s+)?(?:the\s+)?(?:(?:dr|dra|doctor|doctora)\.?\s+)?([A-Za-zÀ-ÿ'’.-]+(?:\s+[A-Za-zÀ-ÿ'’.-]+){0,5}?)\s*(?:=|→|->|\bis\s+actually\b|\bshould\s+be\b|\bis(?!\s+not\b)(?=\s+(?:(?:dr|dra|doctor|doctora)\.?\s+)?[A-ZÀ-Ý]))\s*(.+?)\s*$/i);
     if (!mm) continue;
     const right = mm[2];
     if (/\b[HR]\d{4}-\d{3}/i.test(right) || /\d+(?:\.\d+)?\s*(?:mg|mcg|ml|units?)\b/i.test(right) || /\bis\s+not\s+a\s+(?:med|medication|drug)\b/i.test(seg) || /\bnot\s+a\s+(?:med|medication|drug)\b/i.test(right)) continue;
     const npi = (right.match(/\b(\d{10})\b/) || [])[1] || '';
     const name = right.replace(/\([^)]*\)?/g, ' ').replace(/\bNPI\s*#?:?\s*\d{10}\b/gi, ' ').replace(/\b\d{10}\b/g, ' ')
-      .replace(/^\s*(?:dr|dra|doctor|doctora)\.?\s+/i, '').replace(CRED_RE, ' ').replace(/[\s,.;:!-]+$/, '').replace(/\s{2,}/g, ' ').trim();
+      .replace(/^\s*(?:dr|dra|doctor|doctora)\.?\s+/i, '').replace(CRED_RE, ' ')
+      .replace(/\b(?:FCCP|FACC|FACP|FACS|FACOG)\b\.?/gi, ' ').replace(/,/g, ' ')
+      .replace(/[\s,.;:!-]+$/, '').replace(/\s{2,}/g, ' ').trim();
     const words = name.split(/\s+/).filter(Boolean);
     if (words.length < 2 || words.length > 6 || !/^[A-Za-zÀ-ÿ'’.\- ]+$/.test(name) || !/^[A-ZÀ-Ý]/.test(name)) continue;
     out.push({ said: mm[1].replace(/[\s.]+$/, '').trim(), name, npi });
@@ -444,8 +446,10 @@ function threadDoctorResolutions(msgs, lastUserAt) {
     const t = messageText(m);
     const picks = prev ? candidatePicks(messageText(prev), t) : [];
     for (const pk of picks) out.push({ asked: pk.asked, name: pk.name, npi: pk.npi || '' });
-    if (picks.length) continue;
+    // "X is Dr. Y, Z is W" still applies when another doctor in this message was a candidate pick
+    // (June Grant: Sheeta Gosh is Dr. Sheeta Ghosh, Jose Alvarez is Jose Ramon Alvarez).
     for (const c of doctorEqualsCorrections(t)) out.push({ asked: c.said, name: c.name, npi: c.npi });
+    if (picks.length) continue;
     const prevText = prev ? messageText(prev) : '';
     const afterMatchPrompt = /No exact match/i.test(prevText);
     const ident = identityFromUserMessage(t);
@@ -504,8 +508,8 @@ function identityFromUserMessage(text) {
   } catch (_) {
     titled = [];
   }
-  if (titled.length === 1) return { name: titled[0], npi };
-  if (npi && titled.length > 1) return { name: titled[titled.length - 1], npi };
+  if (titled.length === 1) return { name: cleanAskedDoctorName(titled[0]) || titled[0], npi };
+  if (npi && titled.length > 1) return { name: cleanAskedDoctorName(titled[titled.length - 1]) || titled[titled.length - 1], npi };
   if (npi) return { name: '', npi };
   return null;
 }
@@ -946,7 +950,7 @@ function comparisonAskText(messages, baseText) {
     // H4140-023 appeared unasked and UHC H5420-001 was dropped).
     // "check this plan Devoted C-SNP ENHANCED H1290-067" / "add dvoted to the grid": saved plans + that plan (Gerry Cabrera, 2026-10-19).
     if (i === msgs.map((x) => x && x.role).lastIndexOf('user') && !/\b[HR]\d{4}-\d{3}/i.test(t)) {
-      const byName = planNamesInAsk(t, R.countyFromAsk(msgs.map(messageText).join('\n')));
+      const byName = planNamesInAsk(t, countyFromWorkupOrAsk(msgs));
       const amb = byName.ambiguous;
       const cap = (x) => x.replace(/\b([a-z])/g, (c) => c.toUpperCase());
       if (amb.length) lines.push(`Plan names not matched: ${amb.map((a) => `${cap(a.name)} (${a.ids.join(' or ')})`).join(' | ')}.`);
@@ -1377,11 +1381,11 @@ function namedPlanAskIds(text, msgs) {
   if (!t.trim() || isWorkupMessage(t) || !PLAN_ASK_RE.test(t)) return [];
   if (/^\s*(?:remove|drop|delete|take\s+out|get\s+rid\s+of|without|no\s+more)\b/i.test(t)) return [];
   const ids = [...new Set([...t.matchAll(/\b([HR]\d{4}-\d{3}[A-Z]?)\b/gi)].map((m) => m[1].toUpperCase()))];
-  if (ids.length) return ids;
-  const county = R.countyFromAsk((msgs || []).map(messageText).join('\n'));
+  const county = countyFromWorkupOrAsk(msgs);
   const byName = planNamesInAsk(t, county);
+  const merged = [...new Set([...ids, ...byName.ids])];
   // An ambiguous name still re-runs: the follow-up bubble asks which plan ID she meant.
-  return byName.ids.length ? byName.ids : byName.ambiguous.length ? ['a plan name that matches more than one plan'] : gridPlansByName(t, county);
+  return merged.length ? merged : byName.ambiguous.length ? ['a plan name that matches more than one plan'] : gridPlansByName(t, county);
 }
 
 // A message that adds doctors to the ones she has ("add Dr. Waddah Allaf", "Also add Dr. X and Dr. Y").
@@ -1764,7 +1768,6 @@ function workupDoctorFixes(msgs, lastUserAt, numbered) {
       who.npi = pk.npi || '';
       touched = true;
     }
-    if (picks.length) continue;
     const savedNpisEarly = (wk && wk.npis) || {};
     // "Dr. Ricardo Machado" / "Dr. Ricardo Leoncio Machado is a cardiologist with the NPI number …": map onto the
     // existing unresolved row (replace, never a duplicate). NPI dominates fuzzy Rafael/Alfredo suggestions.
@@ -2350,7 +2353,7 @@ function solisFlag(docs) {
 /** Where the CarePlus cells came from: the 2027 county PDF index (partial list), by name. */
 // Carriers with no directory Max can search: tell her exactly where to check by hand.
 const MANUAL_CHECK = [
-  { re: /wellcare/i, label: 'Wellcare', note: 'no 2027 Wellcare directory is published yet — check wellcare.com/en/fap (pick the 2027 plan year) once it appears' },
+  { re: /wellcare/i, label: 'Wellcare', note: R.WELLCARE_DIR_NOTE },
   { re: /gold kidney|\bH1526\b/i, label: 'Gold Kidney', note: 'no PDF directory — search providerportal.goldkidney.com, or call Member Services (844) 294-6535 for a printed directory' },
 ];
 function manualCheckNotes(cols) {
@@ -2473,6 +2476,10 @@ function carrierCheckRan(d, carrier) {
 }
 
 /** Rule 9: "❔ unchecked" = never checked, "❔ not confirmed" = checked, no result. */
+function wellcareFlag() {
+  return `⚠️ Wellcare: ${R.WELLCARE_DIR_NOTE}`;
+}
+
 function unknownCell(d, carrier) {
   const status = d && d.status;
   // A match she has not confirmed is never counted In or Out (rule 10).
@@ -2490,6 +2497,7 @@ function unknownCell(d, carrier) {
   // Still answering at the deadline (pending) is a timeout; a directory that failed is unchecked.
   if (re && (d.pending || []).some((p) => re.test(String(p)))) return R.TIMED_OUT_CELL;
   if (re && (d.failed || []).some((p) => re.test(String(p)))) return R.UNCHECKED;
+  if (carrier === 'Wellcare') return R.WELLCARE_CELL;
   return R.NOT_CONFIRMED_CELL;
 }
 
@@ -2610,6 +2618,8 @@ function dentalRowCell(d, p) {
 }
 
 function careplusMissCell(d, p) {
+  const carrier = (p && p.carrier) || carrierKey((p && p.name) || '');
+  if (carrier === 'Wellcare') return R.WELLCARE_CELL;
   return R.NOT_CONFIRMED_CELL;
 }
 
@@ -2745,6 +2755,15 @@ function gridRowFor(planId, county) {
     || null;
 }
 
+/** County from the thread, then the loaded workup ZIP (33313 → Broward) when the add itself has no county. */
+function countyFromWorkupOrAsk(msgs) {
+  const list = Array.isArray(msgs) ? msgs : [];
+  const fromAsk = R.countyFromAsk(list.map(messageText).join('\n'));
+  if (fromAsk) return fromAsk;
+  const wk = workupFacts(list);
+  return (wk && wk.zip && R.countyForZip(wk.zip)) || '';
+}
+
 // Marketing names she types in a plan ask ("add Humana Choice Giveback", "run DrMax-Dade and Humana Gold Plus too"):
 // each grid plan's carrier + name with the sheet's working notes taken out ("COMMISSIONABLE 2027", "**NEW 2027"),
 // matched after the ask verb, longest name first. A name two grid plans share is ambiguous: she is asked for the ID.
@@ -2755,16 +2774,23 @@ function cleanGridPlanName(g) {
   return full.replace(/\*+/g, ' ').replace(/\b(?:non[-\s]?)?commissionable\b/gi, ' ').replace(/\b(?:new\s+)?20\d\d\b/gi, ' ').replace(/\bnew\b\s*$/i, ' ')
     .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
+/** "Health Advantage" and "HealthAdvantage" are the same grid token. */
+function foldPlanNameTokens(s) {
+  return String(s || '').replace(/\bhealth\s+advantage\b/g, 'healthadvantage');
+}
+function planNameClauses(seg) {
+  return String(seg || '')
+    .split(/\s+and\s+|,\s+(?=[A-Za-z])/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 function planNamesInAsk(text, county) {
   const out = { ids: [], ambiguous: [] };
-  // A typed contract-PBP wins over the marketing name. "add HealthSun Health Advantage Plus · H5431-018"
-  // must never also pull the other-county twin (H5431-017 on the Miami-Dade grid).
+  // Typed IDs always stay. A clause that already has a contract-PBP does not also
+  // pull the other-county twin of that marketing name ("add HealthSun Health Advantage Plus · H5431-018").
+  // A different name in the same add still matches ("add H1032-196 and HealthSun HealthAdvantage").
   const typed = [...String(text || '').matchAll(/\b([HR]\d{4}-\d{3}[A-Z]?)\b/gi)].map((m) => m[1].toUpperCase().slice(0, 9));
-  if (typed.length) {
-    // Typed IDs only — never the other-county twin of the same marketing name.
-    out.ids = [...new Set(typed)];
-    return out;
-  }
+  out.ids = [...new Set(typed)];
   // "doctors select" / "drs select" / "DrSelect" are nicknames for H4140-023, not the grid
   // marketing string "Doctors DrSelect-SFL".
   if (R.doctorsSelectAsked(text)) {
@@ -2775,7 +2801,7 @@ function planNamesInAsk(text, county) {
   if (!segs.length) return out;
   const byName = new Map();
   for (const g of R.gridPlansForCounty(county || '')) {
-    const nm = cleanGridPlanName(g);
+    const nm = foldPlanNameTokens(cleanGridPlanName(g));
     if (nm.split(' ').length < 2) continue;
     const id = String(g.planId || g.id).toUpperCase();
     if (!byName.has(nm)) byName.set(nm, []);
@@ -2783,12 +2809,15 @@ function planNamesInAsk(text, county) {
   }
   const names = [...byName.keys()].sort((a, b) => b.length - a.length);
   for (const seg of segs) {
-    let hay = ` ${String(seg).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
-    for (const nm of names) {
-      if (!hay.includes(` ${nm} `)) continue;
-      hay = hay.split(` ${nm} `).join(' | ');
-      const ids = byName.get(nm);
-      if (ids.length === 1) { if (!out.ids.includes(ids[0])) out.ids.push(ids[0]); } else if (!out.ambiguous.some((a) => a.name === nm)) out.ambiguous.push({ name: nm, ids });
+    for (const clause of planNameClauses(seg)) {
+      if (/\b[HR]\d{4}-\d{3}/i.test(clause)) continue;
+      let hay = ` ${foldPlanNameTokens(String(clause).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim())} `;
+      for (const nm of names) {
+        if (!hay.includes(` ${nm} `)) continue;
+        hay = hay.split(` ${nm} `).join(' | ');
+        const ids = byName.get(nm);
+        if (ids.length === 1) { if (!out.ids.includes(ids[0])) out.ids.push(ids[0]); } else if (!out.ambiguous.some((a) => a.name === nm)) out.ambiguous.push({ name: nm, ids });
+      }
     }
   }
   return out;
@@ -2903,10 +2932,25 @@ function saidYesForDoctor(askText, d) {
   });
 }
 
+function npiAssignmentsInAsk(askText) {
+  const out = [];
+  for (const line of String(askText || '').split('\n')) {
+    if (/^Doctor NPIs/i.test(line) || /structured facts only/i.test(line)) continue;
+    if (!/\bnpi\b/i.test(line) || !/\b\d{10}\b/.test(line)) continue;
+    const ident = identityFromUserMessage(line);
+    if (ident && ident.npi) {
+      if (ident.name) ident.name = cleanAskedDoctorName(ident.name) || ident.name;
+      out.push(ident);
+    }
+  }
+  return out;
+}
+
 function doctorsToRecheckFromAsk(docs, askText) {
   const ask0 = String(askText || '');
   const confirmed = [...ask0.matchAll(/Doctor matches confirmed:\s*([^\n]+)/gi)]
     .flatMap((m) => m[1].split(/[,;]/)).map((x) => x.replace(/\.$/, '').trim()).filter(Boolean);
+  const npisGiven = npiAssignmentsInAsk(ask0);
   const names = [];
   for (const d of docs || []) {
     const who = shortDoctor(d);
@@ -2915,6 +2959,11 @@ function doctorsToRecheckFromAsk(docs, askText) {
       continue;
     }
     if (saidYesForDoctor(ask0, d)) names.push(who);
+    if (npisGiven.some((ident) => {
+      if (ident.name && (namesMatchDoctor(ident.name, who) || namesMatchDoctor(ident.name, d.doctorName) || namesMatchDoctor(ident.name, d.requestedName))) return true;
+      const npi = String((d && (d.npi || d.requestedNpi)) || '').replace(/\D/g, '');
+      return Boolean(ident.npi && npi && ident.npi === npi);
+    })) names.push(who);
   }
   return names;
 }
@@ -3352,6 +3401,7 @@ function selectComparison(doctors, askText, opts = {}) {
     if (snpNamed.length) out.flags.push(`SNP eligibility (${snpNamed.join(', ')}) is confirmed at enrollment.`);
     if (n > 0 && cols.some((c) => c.carrier === 'Solis')) out.flags.push(solisFlag(docs));
     if (n > 0 && cols.some((c) => c.carrier === 'CarePlus')) out.flags.push(careplusFlag(docs));
+    if (n > 0 && cols.some((c) => c.carrier === 'Wellcare')) out.flags.push(wellcareFlag());
   } else if (needCounty) {
     out.header = '**Doctors × top plans**';
     out.needCounty = true;
@@ -3459,6 +3509,7 @@ function selectComparison(doctors, askText, opts = {}) {
       out.columns.filter((c) => !c.verifiable).forEach((c) => out.flags.push(`⚠️ ${shortPlanHeader(c)}: over half the doctors unchecked for this plan — shown because you asked for ${R.carrierOfPlan(c.grid || { name: c.name })}; verify in the carrier directory.`));
       if (carriers.includes('Solis')) out.flags.push(solisFlag(docs));
       if (carriers.includes('CarePlus')) out.flags.push(careplusFlag(docs));
+      if (carriers.includes('Wellcare') || cols.some((c) => c.carrier === 'Wellcare')) out.flags.push(wellcareFlag());
       const where = county || 'Miami-Dade + Broward (no ZIP/county given)';
       const excludedText = out.excluded.length ? out.excluded.map((x) => `${x.reason} (${x.count})`).join('; ') : 'none';
       // "top 3 … from 2 eligible" claimed a top 3 that does not exist (Robin Forte, 2026-10-17): say what is there.
@@ -3590,6 +3641,9 @@ function selectComparison(doctors, askText, opts = {}) {
     }
   }
 
+  if (out.columns.some((c) => c.carrier === 'Wellcare') && !out.flags.some((f) => /no 2027 WellCare directory/i.test(f))) {
+    out.flags.push(wellcareFlag());
+  }
   for (const line of typeLeftOut) out.flags.push(line);
   // C-SNP plans in the table: the condition list is per plan — say so, never assume.
   if (elig.csnp === 'confirmed') {
@@ -3805,6 +3859,83 @@ function mustKeepCoverageNote(doctors, columns, msgs) {
   return bits[0] || '';
 }
 
+function implantValueCovered(val) {
+  const s = String(val == null ? '' : val).replace(/\s+/g, ' ').trim();
+  if (!s) return false;
+  if (/^(no|not covered|n\/?a|none|-)$/i.test(s)) return false;
+  if (/^not listed$/i.test(s)) return false;
+  if (/^yes\b/i.test(s) || /^\d/.test(s) || /\b\/\s*year\b/i.test(s)) return true;
+  return false;
+}
+
+function implantPlanLabel(g) {
+  const name = String((g && g.planName) || '');
+  const carrier = (g && g.carrier) || R.carrierOfPlan(g || {}) || '';
+  const shown = carrierKey(name) ? name : `${carrier} ${name}`.trim();
+  const id = String((g && (g.planId || g.id)) || '').toUpperCase();
+  return `${shown} (${id})`;
+}
+
+function implantDisplayValue(val) {
+  const s = String(val == null ? '' : val).replace(/\s+/g, ' ').trim();
+  if (/^yes\b/i.test(s)) return 'Yes';
+  if (/^no\b/i.test(s)) return 'No';
+  return s || 'Not listed';
+}
+
+/**
+ * Side-by-side implant coverage from the THEI 2027 grid for the compared plans,
+ * plus other county plans whose grid cell shows coverage. Does not add those plans.
+ */
+function implantCoverageAnswer(messages) {
+  const msgs = Array.isArray(messages) ? messages : [];
+  const latest = messageText([...msgs].reverse().find((m) => m && m.role === 'user') || {});
+  if (!/\bimplants?\b/i.test(latest)) return '';
+  const county = countyFromWorkupOrAsk(msgs);
+  const comparedIds = LW.lastTablePlanIds(msgs).map((id) => String(id).toUpperCase().slice(0, 9));
+  const wk = workupFacts(msgs);
+  const ids = comparedIds.length ? comparedIds : ((wk && wk.plans) || []).map((id) => String(id).toUpperCase().slice(0, 9));
+  const lines = ['Implants on the compared plans (THEI 2027 grid):'];
+  if (!ids.length) {
+    lines.push('• No compared plans in this thread yet.');
+  } else {
+    for (const id of ids) {
+      const g = gridRowFor(id, county);
+      if (!g) {
+        lines.push(`• ${id}: not on the THEI 2027 grid`);
+        continue;
+      }
+      lines.push(`• ${implantPlanLabel(g)}: ${implantDisplayValue(g.dentalImplants)}`);
+    }
+  }
+  const compared = new Set(ids);
+  const others = county
+    ? R.gridPlansForCounty(county).filter((g) => {
+      const id = String(g.planId || g.id || '').toUpperCase().slice(0, 9);
+      if (!id || compared.has(id)) return false;
+      if (R.snpKind(g)) return false;
+      return implantValueCovered(g.dentalImplants);
+    })
+    : [];
+  if (others.length) {
+    lines.push('');
+    lines.push(`Other 2027 plans offered in ${county} whose grid shows implant coverage (not added — say if you want them on the table):`);
+    for (const g of others) lines.push(`• ${implantPlanLabel(g)}: ${implantDisplayValue(g.dentalImplants)}`);
+  } else if (county) {
+    lines.push('');
+    lines.push(`No other non-SNP 2027 plans in ${county} list implant coverage on the THEI grid.`);
+  }
+  return lines.join('\n');
+}
+
+function enforceImplantAnswer(replyText, implantNote) {
+  if (!implantNote) return replyText;
+  const reply = String(replyText || '');
+  const cleaned = reply.split('\n').filter((l) => !/\bonly\b[\s\S]{0,80}\blists?\s+them\b/i.test(l)).join('\n').trim();
+  if (cleaned.includes('Implants on the compared plans')) return cleaned;
+  return cleaned ? `${implantNote}\n\n${cleaned}` : implantNote;
+}
+
 function extrasLines(sel) {
   const lines = [];
   if (sel.couldNotVerifyCount) {
@@ -3812,6 +3943,9 @@ function extrasLines(sel) {
     lines.push(`**Could not verify** (${sel.couldNotVerifyCount} eligible plan${sel.couldNotVerifyCount === 1 ? '' : 's'} with over half the doctors unchecked — not ranked)${names.length ? `: ${names.join('; ')}` : ''}`);
     const manual = manualCheckNotes(sel.couldNotVerify);
     if (manual) lines.push(manual);
+  }
+  if ((sel.columns || []).some((c) => c.carrier === 'Wellcare') && !lines.some((l) => /no 2027 WellCare directory/i.test(l))) {
+    lines.push(wellcareFlag());
   }
   return lines;
 }
@@ -4362,7 +4496,7 @@ function renderedAnswerRaw(doctors, askText, opts = {}) {
   // but never on a plan set she named (twins are ranking-only).
   const twins = sel.named ? [] : (sel.sameNetwork || []).slice(0, 4).map((x) => `${x.plan.planId} = same doctor results as ${x.twin.planId}`);
   if (twins.length) follow.push(`Also checked: ${twins.join('; ')}.`);
-  for (const f of (sel.flags || []).filter((x) => /confirmed at enrollment|^⚠️ Not offered in |^⚠️ [^:\n]+: no eligible plan|in Max's plan data|left out since you asked for|^Ranking left out |D-SNP\/C-SNP plans left out/.test(x))) follow.push(f);
+  for (const f of (sel.flags || []).filter((x) => /confirmed at enrollment|^⚠️ Not offered in |^⚠️ [^:\n]+: no eligible plan|in Max's plan data|left out since you asked for|^Ranking left out |D-SNP\/C-SNP plans left out|no 2027 WellCare directory/.test(x))) follow.push(f);
   for (const name of [...String(askText || '').matchAll(/^Which plan:\s*(.+?)\.?$/gm)].map((m) => m[1].replace(/\.$/, '').trim()).filter(Boolean)) {
     follow.push(`⚠️ Which ${name} plan?`);
   }
@@ -4689,6 +4823,11 @@ module.exports = {
   namedPlansFromAsk,
   namedPlanColumns,
   careplusFlag,
+  wellcareFlag,
+  countyFromWorkupOrAsk,
+  implantCoverageAnswer,
+  implantValueCovered,
+  enforceImplantAnswer,
   fallbackAnswer,
   doctorLabel,
   drugLabel,

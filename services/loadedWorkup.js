@@ -266,7 +266,9 @@ function workupPlanAddSet(text, msgs) {
     wk.plans = currentPlanFirst(shown.slice(), cur);
   }
   if (!wk || !wk.plans.length || KEEP_EXACT_RE.test(t)) return [];
-  const county = R.countyFromAsk(msgs.map(messageText).join('\n'));
+  const county = R.countyFromAsk(msgs.map(messageText).join('\n'))
+    || R.countyForZip((wk0 && wk0.zip) || '')
+    || '';
   const rows = R.gridPlansForCounty(county);
   const rowOf = (id) => rows.find((g) => String(g.planId || g.id).toUpperCase().slice(0, 9) === String(id).toUpperCase().slice(0, 9)) || gridRowFor(id, '');
   const carrierOfId = (id) => { const g = rowOf(id); return g ? R.carrierOfPlan(g) : ''; };
@@ -274,8 +276,11 @@ function workupPlanAddSet(text, msgs) {
   const pairs = replacePlanPairs(t);
   let adds = [];
   // "add Humana Choice Giveback" / "run Humana Gold Plus too": grid plans she names by marketing name (one plan per name).
-  const byName = typed.length ? [] : N().planNamesInAsk(t, county).ids;
-  if (byName.length && PLAN_ASK_VERB_RE.test(t) && !PLAN_EDIT_ONLY_RE.test(t) && !ONLY_PLANS_RE.test(t) && !NEW_SET_VERB_RE.test(t)) {
+  // Typed IDs and marketing names in the same add both stay (June Grant: "add H1032-196 and HealthSun HealthAdvantage").
+  // "compare H5420-001 and H1609-093" is a new named set, not an add onto the saved workup.
+  const byName = N().planNamesInAsk(t, county).ids;
+  const compareNewSet = typed.length > 1 && /\bcompare\b/i.test(t) && !/\b(?:remove|drop|add|include)\b/i.test(t);
+  if (byName.length && PLAN_ASK_VERB_RE.test(t) && !PLAN_EDIT_ONLY_RE.test(t) && !ONLY_PLANS_RE.test(t) && !NEW_SET_VERB_RE.test(t) && !compareNewSet) {
     adds = byName;
   } else if (typed.length) {
     // "remove X and replace with Y": keep the saved set, put Y in X's place (Carla Nguyen, 2026-10-26).
@@ -728,6 +733,7 @@ function isSpecialtyParen(inner) {
 
 function cleanAskedDoctorName(s) {
   return String(s || '')
+    .replace(/([A-Za-zÀ-ÿ])['’]s\b/g, '$1')
     .replace(/^\s*(?:dr|dra|doctor|doctora)\.?\s+/i, '')
     .replace(/\s*[⚠️?]+\s*/g, ' ')
     .replace(/\s*\((?:asked|requested):[^)]*\)\s*/ig, ' ')

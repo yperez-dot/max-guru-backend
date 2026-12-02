@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const S = require('./solisDirectory');
 const D = require('./doctorsHcp');
 const N = require('./doctorPlanNarrow');
+const R = require('./comparisonRules');
 const { guestCheckStatus, sunfireCheckStatus } = require('./providerNetwork');
 const { countiesForZip } = require('./flZipCounty');
 const E = require('../artifacts/comparison-export.js');
@@ -174,7 +175,7 @@ describe('Aetna / Simply / Wellcare: ❔ unchecked when no lookup ran, ❔ not c
 
   it('lookup ran and did not list the doctor → ❔ not confirmed (still never Out)', () => {
     const out = N.fallbackAnswer([doc('Ana Ruiz', { aetna: 'checked', wellcare: 'checked', simply: 'checked' })], ask);
-    assert.deepEqual(row(out, 'Ana Ruiz'), ['❔ not confirmed', '❔ not confirmed', '❔ not confirmed']);
+    assert.deepEqual(row(out, 'Ana Ruiz'), ['❔ not confirmed', R.WELLCARE_CELL, '❔ not confirmed']);
   });
 
   it('a failed lookup reads ❔ unchecked', () => {
