@@ -318,7 +318,7 @@
 
   function isChatPromptDrugName(name) {
     const s = String(name || "");
-    return /[❓❔]|did you mean|check name|not a drug name|check spelling|name not confirmed|auto-corrected, verify/i.test(s);
+    return /[❓❔]|did you mean|check name|not a drug name|check spelling|name not confirmed|auto-corrected, verify|\(from '/i.test(s);
   }
 
   function isNonDrugName(name) {
@@ -1620,6 +1620,7 @@
         // HealthSun people and the CarePlus PDF name index stay Not confirmed (partial lists).
         if (/healthsun/i.test(String(net.carrier)) && missIsUnknown) return NETWORK_OUT;
         if (net.partialList === false || String(net.source || "").toLowerCase() === "findcare") return NETWORK_OUT;
+        if (net.bothSourcesMiss) return NETWORK_OUT;
         if (isPartialDirectoryCarrier(net.carrier) || net.partialList) continue;
         if (!missIsUnknown) return NETWORK_OUT;
       }
@@ -3088,6 +3089,7 @@
     [/^❌/, NETWORK_OUT],
     [/^❔\s*unchecked/i, NETWORK_NOT_CONFIRMED],
     [/^❔\s*not confirmed/i, NETWORK_NOT_CONFIRMED],
+    [/^❔\s*not in CarePlus/i, NETWORK_NOT_CONFIRMED],
     [/^⏱/, NETWORK_TIMED_OUT],
     [/^❔\s*check dental directory/i, dentalStatusText],
     [/^ℹ️?\s*no dental network/i, dentalStatusText],

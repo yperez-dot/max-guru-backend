@@ -12,16 +12,24 @@ ends with its printed page number (printed = PDF page - 1). An index entry belon
 county whose pages it lists.
 
 Usage (needs poppler's pdftotext):
+  python3 scripts/build_healthsun_index.py
+      downloads the 2027 Provider and Pharmacy Directory and rebuilds the index
   python3 scripts/build_healthsun_index.py ProviderDirectory.pdf
 Re-run when HealthSun republishes ("current as of …" on the cover) and commit the JSON.
 """
 import json
 import re
+import ssl
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parent.parent / 'data' / 'healthsun-directory-2027.json'
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / 'data' / 'healthsun-directory-2027.json'
+CACHE = ROOT / 'data' / 'directory-pdfs'
+UA = 'Mozilla/5.0 (compatible; MaxMedicareGuru/1.0; +https://healthexps.com)'
+PDF_URL = 'https://healthsun.com/wp-content/uploads/2024/09/ProviderDirectory_2026115144213.pdf'
 # Provider body pages are headed "Broward County / Condado Broward". The pharmacy section's
 # opener is a bare "Broward County/", and index entries can start with a facility name such as
 # "Broward County Health Dept" — neither may count as a provider body page.
@@ -124,7 +132,25 @@ def parse_index(pages, start, end):
     return entries
 
 
-def main(pdf):
+def download_pdf(url, dest):
+    req = urllib.request.Request(url, headers={'User-Agent': UA, 'Referer': 'https://healthsun.com/provider-directory/'})
+    ctx = ssl.create_default_context()
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+    with opener.open(req, timeout=180) as resp:
+        meta = {
+            'url': url,
+            'etag': resp.headers.get('ETag') or None,
+            'lastModified': resp.headers.get('Last-Modified') or None,
+            'contentLength': int(resp.headers.get('Content-Length') or 0) or None,
+        }
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(resp.read())
+        if not meta['contentLength']:
+            meta['contentLength'] = dest.stat().st_size
+        return meta
+
+
+def main(pdf, meta=None):
     pages = page_texts(pdf)
     start, end = index_bounds(pages)
     county_of = county_by_printed_page(pages[:start])
@@ -155,8 +181,11 @@ def main(pdf):
                 entry = {**p, 'pages': sorted(set(cpages))}
                 seen[c][key] = entry
                 counties[c]['people'].append(entry)
+    payload = {'plan': 'HealthSun Health Plans (H5431)', 'counties': counties}
+    if meta:
+        payload['pdfMeta'] = {'all': meta}
     OUT.parent.mkdir(exist_ok=True)
-    OUT.write_text(json.dumps({'plan': 'HealthSun Health Plans (H5431)', 'counties': counties}, separators=(',', ':')))
+    OUT.write_text(json.dumps(payload, separators=(',', ':')))
     print(
         f'{people} people ({facilities} facilities skipped, {unplaced} with no county page); '
         + ', '.join(f'{k} {len(v["people"])}' for k, v in counties.items())
@@ -166,4 +195,11 @@ def main(pdf):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    if len(sys.argv) > 1:
+        main(sys.argv[1])
+    else:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        dest = CACHE / 'healthsun.pdf'
+        print(f'downloading HealthSun from {PDF_URL}')
+        meta = download_pdf(PDF_URL, dest)
+        main(dest, meta)

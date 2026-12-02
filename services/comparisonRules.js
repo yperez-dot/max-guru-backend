@@ -41,6 +41,10 @@ B. TABLE DISPLAY
 17. THE GRID IS THE SOURCE OF TRUTH: plan names and plan IDs from the THEI 2027 grid are verified. Never retract them or call them "unverified".
 18. AGENT-REQUESTED SNPs: when the agent asks to run / include C-SNPs (or D-SNPs) for a condition, treat the condition (or Medicaid) as agent-confirmed for that run — she confirms eligibility at enrollment. Never refuse; run her doctors and meds on those plans.
 19. DIRECTORY SOURCES: never explain how a directory was searched (guest / member / login) in a reply. A doctor checked and not listed is "Not listed in [carrier]'s directory for this plan".
+20. NEVER RE-ASK ELIGIBILITY: if this thread or the loaded workup already has a Medicaid/MSP or C-SNP answer — including "not sure yet" / "Medicaid: not sure yet." / "C-SNP: not sure yet." — do not ask again. SNP plans stay out until confirmed. One line: "D-SNP/C-SNP plans left out until confirmed."
+21. NOT CONFIRMED IS NOT OUT: ❔ unchecked / ❔ not confirmed never means the doctor is out of network. Never assume Out unless the directory was checked and the doctor was not listed.
+22. NAMED PLANS ARE EXACT: when she names plans (IDs or a carrier next to typed IDs), those replace the comparison. Keep the current plan. Never add a plan she did not ask for. An unrecognized name is asked about, never dropped.
+23. FIND ALL PLANS FOR A DOCTOR: "Find all plans which include Dr. X" searches every MA plan in the county (not one per carrier). Say how many plans and carriers were searched; list any that could not be checked as ❔, not omitted. Show In plans plus a one-line count of the rest.
 Never invent plan rankings or eligibility. When the server tool result already contains a DOCTOR × PLAN TABLE, copy it as-is.
 `;
 
@@ -55,6 +59,7 @@ const TIMED_OUT_LEGEND = '⏱ timed out = ran out of time, not an answer — re-
 // Same unknown wording in the doctor and drug legends (rule 9).
 const UNKNOWN_LEGEND = '❔ unchecked = never checked · ❔ not confirmed = checked, no result';
 const LEGEND = `✅ In · ${NOT_LISTED_CELL} = checked in the carrier's directory, not listed for this plan · ${UNKNOWN_LEGEND} (never assume not in network unless checked)`;
+const COMPACT_LEGEND = '✅ In · ❌ Not listed · ❔ unchecked/not confirmed (not Out) · T = tier';
 const IN_STAR_LEGEND = '✅ In* = in the carrier network; confirm this specific plan in the carrier directory';
 // Yahoska (2026-10-26): quantity limits stay off the cell and the legend until she asks.
 const MEDS_LEGEND = `T = tier (covered) · PA = prior auth · ST = step therapy · ❌ not covered · ⚠️ confirm = read not covered, check the exact product in Sunfire · ${UNKNOWN_LEGEND}`;
@@ -296,9 +301,11 @@ function eligibilityFromAsk(askText) {
     .replace(/[^,;.\n]{0,70}\b[HR]\d{4}-\d{3}[A-Z]?\b/gi, ' ')
     .replace(/\b(qmb only select|dual complete|dual select|complete care)\b/gi, ' ');
   const none = /\b(no|not on|without|sin|doesn'?t have|don'?t have|no tiene)\s+(medicaid|msp|dual|qmb|slmb|medicare savings)\b|\bnot dual\b|\bmedicaid\s*[:=-]?\s*(no|none)\b|\bnon[- ]?dual\b/i.test(t);
-  const levels = none ? [] : levelsIn(t);
+  const medicaidUnsure = /\bmedicaid:\s*not sure(?: yet)?\b/i.test(t);
+  const levels = none || medicaidUnsure ? [] : levelsIn(t);
   let medicaid = 'unknown';
   if (none) medicaid = 'none';
+  else if (medicaidUnsure) medicaid = 'unsure';
   else if (/\b(full medicaid|has medicaid|have medicaid|tiene medicaid|full dual|dual eligible|medicaid\s*[:=-]?\s*(yes|full))\b/i.test(t) || levels.some((l) => ['FBDE', 'QMB+', 'SLMB+'].includes(l))) {
     medicaid = 'full';
     if (!levels.length) levels.push('FBDE');
@@ -308,6 +315,7 @@ function eligibilityFromAsk(askText) {
 
   let csnp = 'unknown';
   if (/\b(no|not|without|none)\s+(c-?snp|chronic condition|qualifying (chronic )?condition)s?\b|\bc-?snp\s*[:=-]?\s*no\b|\bnot c-?snp eligible\b/i.test(t)) csnp = 'none';
+  else if (/\bc-?snp:\s*not sure(?: yet)?\b/i.test(t)) csnp = 'unsure';
   else if (/\bc-?snp\s*(eligible|qualif\w*|[:=-]\s*yes|ok)\b|\bqualifies for (a )?c-?snp\b|\b(chronic condition|qualifying condition|diagnos\w+)\s*[:=-]?\s*(confirmed|yes)\b|\b(has|diagnosed with|dx(?: of)?:?)\s+(diabetes|chf|heart failure|copd|esrd|afib|atrial fibrillation|cardiovascular|coronary artery disease|cad|chronic lung|dementia|ckd)\b/i.test(t)) csnp = 'confirmed';
 
   const out = { medicaid, levels, csnp };
@@ -356,7 +364,7 @@ function planEligibility(planLike, elig) {
   if (elig.medicaid === 'none') {
     return { status: 'excluded', kind, reason: kind === 'qmb' ? 'QMB-only plans — no Medicaid/MSP' : 'D-SNPs — no Medicaid/MSP' };
   }
-  if (elig.medicaid === 'unknown') {
+  if (elig.medicaid === 'unknown' || elig.medicaid === 'unsure') {
     return { status: 'unknown', kind, reason: kind === 'qmb' ? 'QMB-only plans — QMB not confirmed' : 'D-SNPs — Medicaid not confirmed' };
   }
   const planLevels = kind === 'qmb' ? ['QMB'] : levelsIn(planLike.mspLevels || '');
@@ -842,7 +850,10 @@ function carriersRejected(message) {
       // carrier: a plan drop, never "another carrier" (Maura, 2026-10-07 5:20 PM: UHC was excluded and
       // her current UHC plan H1045-001 left the table).
       const clauseAfter = t.slice(end).split(/[.;!?\n]/)[0].slice(0, 60);
-      if (/^(?:medicaremax|drmax|drselect)$/i.test(m[0].trim()) || /\b[HR]\d{4}-\d{3}/i.test(clauseAfter)
+      const afterId = (clauseAfter.match(/\b([HR]\d{4}-\d{3})/i) || [])[1];
+      const afterPlan = afterId ? planRowById(String(afterId).toUpperCase()) : null;
+      const afterIsSameCarrier = Boolean(afterPlan && carrierOfPlan(afterPlan) === name);
+      if (/^(?:medicaremax|drmax|drselect)$/i.test(m[0].trim()) || afterIsSameCarrier
         || /^\s+(?:gold\s+plus|medicare\s+\w+|preferred|choice|select|complete|core|giveback|value|max|plus|care\s*\w*)\b/i.test(clauseAfter)) continue;
       if (REJECT_AFTER_RE.test(t.slice(end, end + 50)) || REJECT_BEFORE_RE.test(t.slice(Math.max(0, start - 25), start))) {
         add(name);
@@ -924,6 +935,18 @@ function carriersRequested(message) {
   return CARRIER_WORDS.filter(([name, re]) => re.test(t) && !rejected.includes(name)).map(([name]) => name);
 }
 
+/**
+ * Carrier words still in the message after plan-ID phrases are stripped.
+ * Used so "compare H5420-001, H4140-022, and Devoted" keeps Devoted: the IDs stay,
+ * and Max asks "Which Devoted plan?" instead of dropping the carrier or inventing an ID.
+ */
+function extraCarriersBesideIds(message) {
+  const t = String(message || '')
+    .replace(/\b(?:doctors?|drs?|providers?)\s*:[^\n]*/gi, ' ')
+    .replace(/(?:(?!\band\b|\bwith\b|&)[^,;.\n]){0,70}\b[HR]\d{4}-\d{3}[A-Z]?\b[^,;.\n]{0,60}/gi, ' ');
+  return CARRIER_WORDS.filter(([, re]) => re.test(t)).map(([name]) => name);
+}
+
 /** Same carrier names the plan code uses (carrierKey in doctorPlanNarrow). */
 function carrierOfPlan(planLike) {
   const p = planLike || {};
@@ -971,6 +994,7 @@ module.exports = {
   TIMED_OUT_LEGEND,
   UNKNOWN_LEGEND,
   LEGEND,
+  COMPACT_LEGEND,
   MEDS_LEGEND,
   MEDS_LEGEND_WITH_QL,
   QL_OFFER,
@@ -1023,6 +1047,7 @@ module.exports = {
   doctorsSelectAsked,
   doctorsSelectPlanForCounty,
   carriersRequested,
+  extraCarriersBesideIds,
   carriersUnresolved,
   isOtcSupplement,
   impliesCompareToCurrentPlan,

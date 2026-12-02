@@ -35,7 +35,52 @@ const RXNORM_BASE = 'https://rxnav.nlm.nih.gov/REST';
 const MPF_FE_VER = '2.69.0';
 const PLAN_YEAR = 2027;
 const MEDICARE_GOV_RETRY_DELAY_MS = Number(process.env.MEDICARE_GOV_RETRY_DELAY_MS || 700);
+const MEDICARE_GOV_BACKOFF_MS = Number(process.env.MEDICARE_GOV_BACKOFF_MS || 4000);
+const MEDICARE_GOV_CONCURRENCY = Math.max(1, Number(process.env.MEDICARE_GOV_CONCURRENCY || 2));
+const MEDICARE_GOV_CACHE_TTL_MS = Number(process.env.MEDICARE_GOV_CACHE_TTL_MS || 4 * 60 * 60 * 1000);
 const FETCH_TIMEOUT_MS = 12_000;
+const medicareGovCache = new Map();
+let medicareGovActive = 0;
+const medicareGovWaiters = [];
+function medicareGovCacheKey({ planId, drugName, year }) {
+  const plan = String(planId || '').toUpperCase().slice(0, 9);
+  const drug = String(drugName || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  return `${plan}|${drug}|${Number(year) || PLAN_YEAR}`;
+}
+function medicareGovCacheGet(key) {
+  const hit = medicareGovCache.get(key);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    medicareGovCache.delete(key);
+    return null;
+  }
+  return hit.value;
+}
+function medicareGovCacheSet(key, value) {
+  if (!value || !value.verified) return;
+  medicareGovCachePut(key, value);
+}
+function medicareGovCachePut(key, value) {
+  if (!value) return;
+  medicareGovCache.set(key, { value, expiresAt: Date.now() + MEDICARE_GOV_CACHE_TTL_MS });
+  if (medicareGovCache.size > 800) {
+    const oldest = medicareGovCache.keys().next().value;
+    medicareGovCache.delete(oldest);
+  }
+}
+async function withMedicareGovSlot(fn) {
+  if (medicareGovActive >= MEDICARE_GOV_CONCURRENCY) {
+    await new Promise((resolve) => medicareGovWaiters.push(resolve));
+  }
+  medicareGovActive += 1;
+  try {
+    return await fn();
+  } finally {
+    medicareGovActive -= 1;
+    const next = medicareGovWaiters.shift();
+    if (next) next();
+  }
+}
 const PUBLIC_HUMANA_DRUG_LIST = 'https://www.humana.com/pharmacy/medicare-drug-list';
 
 const KB_2027_KEYS = [
@@ -1483,10 +1528,125 @@ function extractMedicareGovCost(payload, planId, year) {
   return { miss: 'empty_costs' };
 }
 
+function medicareGovProviderCacheKey({ npi, zip, year }) {
+  return `provider|${String(npi || '')}|${String(zip || '')}|${Number(year) || PLAN_YEAR}`;
+}
+
+function extractPlanIdsFromSearch(json) {
+  const list = json?.plans || json?.results || json?.data?.plans || [];
+  const ids = [];
+  for (const p of Array.isArray(list) ? list : []) {
+    const row = p && p.plan && typeof p.plan === 'object' ? { ...p, ...p.plan } : (p || {});
+    const contract = String(row.contract_id || row.contractId || '').toUpperCase();
+    const pid = String(row.plan_id || row.planId || '').replace(/\D/g, '');
+    if (/^[HR]\d{4}$/.test(contract) && pid) {
+      ids.push(`${contract}-${pid.padStart(3, '0').slice(0, 3)}`);
+    }
+  }
+  return [...new Set(ids)];
+}
+
+/**
+ * medicare.gov Plan Compare: which MAPD plans list this NPI at this ZIP.
+ * Same cache / 403-429 backoff / concurrency cap as drugs/cost (fix 13).
+ * A complete miss is cached; a 403/429 is not.
+ */
+async function lookupMedicareGovProviderPlans({ npi, zip, year, fips, planType = 'PLAN_TYPE_MAPD' } = {}, fetchImpl = medicareGovFetch) {
+  const npiNorm = String(npi || '').replace(/\D/g, '');
+  if (!/^\d{10}$/.test(npiNorm)) {
+    return { checked: false, listedPlanIds: [], reason: 'medicare_gov_no_npi' };
+  }
+  const y = Number(year) || PLAN_YEAR;
+  const zip5 = String(zip || '').replace(/\D/g, '').slice(0, 5);
+  let fipsCode = String(fips || '').replace(/\D/g, '');
+  if (!fipsCode) {
+    try { fipsCode = require('./solisDirectory').fipsForZip(zip5) || ''; } catch (_) { fipsCode = ''; }
+  }
+  if (!zip5 || !fipsCode) {
+    return { checked: false, listedPlanIds: [], reason: 'medicare_gov_no_geo' };
+  }
+
+  const cacheKey = medicareGovProviderCacheKey({ npi: npiNorm, zip: zip5, year: y });
+  const useCache = fetchImpl === medicareGovFetch;
+  if (useCache) {
+    const cached = medicareGovCacheGet(cacheKey);
+    if (cached) return { ...cached, cached: true };
+  }
+  const remember = (row) => {
+    if (useCache && row && row.checked && !row.blocked) medicareGovCachePut(cacheKey, row);
+    return row;
+  };
+
+  const listed = [];
+  let lastError = null;
+  let gotOkPage = false;
+  for (let page = 1; page <= 20; page += 1) {
+    const qs = new URLSearchParams({
+      zip: zip5,
+      fips: fipsCode,
+      plan_type: planType,
+      year: String(y),
+      lang: 'en',
+      page: String(page),
+    });
+    const url = `${MEDICARE_GOV_BASE}/plans/search?${qs}`;
+    const body = JSON.stringify({ npis: [npiNorm], prescriptions: [], lis: 'LIS_NO_HELP' });
+    const res = await withMedicareGovSlot(async () => {
+      const once = () => fetchJson(url, {
+        method: 'POST',
+        headers: medicareGovHeaders(),
+        body,
+      }, fetchImpl, 20_000);
+      let r = await once();
+      const blocked = r && (r.status === 403 || r.status === 429);
+      if (blocked || !r.ok || !r.json) {
+        const wait = blocked
+          ? Number(process.env.MEDICARE_GOV_BACKOFF_MS || MEDICARE_GOV_BACKOFF_MS)
+          : Number(process.env.MEDICARE_GOV_RETRY_DELAY_MS || MEDICARE_GOV_RETRY_DELAY_MS);
+        await new Promise((ok) => setTimeout(ok, wait));
+        r = await once();
+      }
+      if (r && (r.status === 403 || r.status === 429)) r.blocked = true;
+      return r;
+    });
+    if (res.blocked) {
+      return { checked: false, blocked: true, listedPlanIds: [], reason: 'medicare_gov_blocked' };
+    }
+    if (!res.ok || !res.json) {
+      lastError = res.error || `medicare_gov_http_${res.status}`;
+      break;
+    }
+    gotOkPage = true;
+    const ids = extractPlanIdsFromSearch(res.json);
+    listed.push(...ids);
+    if (ids.length < 10) break;
+  }
+  if (!gotOkPage) {
+    return { checked: false, listedPlanIds: [], reason: lastError || 'medicare_gov_error' };
+  }
+  return remember({
+    checked: true,
+    listedPlanIds: [...new Set(listed)],
+    source: 'medicare.gov',
+    npi: npiNorm,
+    zip: zip5,
+    year: y,
+  });
+}
+
 async function lookupMedicareGov({ drugName, ndc, hintNdc, planId, year, strictName = false }, fetchImpl = medicareGovFetch) {
   const y = Number(year) || PLAN_YEAR;
   const parts = cmsContractParts(planId);
   if (!parts) return { verified: false, reason: 'medicare_gov_bad_plan_id', source: 'medicare_gov' };
+  const cacheKey = medicareGovCacheKey({ planId, drugName, year: y });
+  // Tests pass a mock fetchImpl; never reuse or write the live cache for those calls.
+  const useCache = fetchImpl === medicareGovFetch;
+  const cached = useCache ? medicareGovCacheGet(cacheKey) : null;
+  if (cached) return { ...cached, cached: true };
+  const remember = (row) => {
+    if (useCache && row && row.verified) medicareGovCacheSet(cacheKey, row);
+    return row;
+  };
 
   const resolved = await resolveMedicareGovNdcs({ drugName, ndc, hintNdc, strictName }, fetchImpl);
   if (!resolved.ndcs.length) {
@@ -1546,14 +1706,19 @@ async function lookupMedicareGov({ drugName, ndc, hintNdc, planId, year, strictN
     );
   // medicare.gov drops or throttles some answers when a whole client's meds are priced at once
   // (Gail's Devoted and Aetna columns, all 7 meds, 2026-10-08). One retry before giving up on an NDC.
-  const askCost = async (useNdc) => {
+  const askCost = async (useNdc) => withMedicareGovSlot(async () => {
     let res = await askCostOnce(useNdc);
-    if (!res.ok || !res.json) {
-      await new Promise((r) => setTimeout(r, MEDICARE_GOV_RETRY_DELAY_MS));
+    const blocked = (r) => r && (r.status === 403 || r.status === 429);
+    if (blocked(res) || !res.ok || !res.json) {
+      const wait = blocked(res)
+      ? Number(process.env.MEDICARE_GOV_BACKOFF_MS || MEDICARE_GOV_BACKOFF_MS)
+      : Number(process.env.MEDICARE_GOV_RETRY_DELAY_MS || MEDICARE_GOV_RETRY_DELAY_MS);
+      await new Promise((r) => setTimeout(r, wait));
       res = await askCostOnce(useNdc);
     }
+    if (blocked(res)) res.blocked = true;
     return res;
-  };
+  });
   // Products that match the ask at the same strength (different RxNorm products) must agree:
   // "covered beats not covered" would hide that one of them is not covered.
   const concepts = resolved.ndcConcepts || {};
@@ -1589,13 +1754,13 @@ async function lookupMedicareGov({ drugName, ndc, hintNdc, planId, year, strictN
     if (exactNotCovered && !isExact) continue;
     const res = await askCost(useNdc);
     if (!res.ok || !res.json) {
-      lastError = res.error || `medicare_gov_http_${res.status}`;
+      lastError = res.blocked ? 'medicare_gov_blocked' : (res.error || `medicare_gov_http_${res.status}`);
       continue;
     }
     const hit = extractMedicareGovCost(res.json, planId, y);
     if (concepts[useNdc] && hit.coverage) answeredByConcept.set(concepts[useNdc].rxcui, hit.coverage);
     if (hit.coverage === 'covered' && hit.tier) {
-      if (isExact) return build(hit, useNdc, (await mixedWith(useNdc)) ? { mixedProducts: true } : {});
+      if (isExact) return remember(build(hit, useNdc, (await mixedWith(useNdc)) ? { mixedProducts: true } : {}));
       if (!otherCovered) otherCovered = { hit, useNdc };
       continue;
     }
@@ -1620,7 +1785,7 @@ async function lookupMedicareGov({ drugName, ndc, hintNdc, planId, year, strictN
         return { useNdc, hit: res.ok && res.json ? extractMedicareGovCost(res.json, planId, y) : { miss: 'http' } };
       }));
       const covered = answers.find((a) => a.hit.coverage === 'covered' && a.hit.tier);
-      if (covered) return build(covered.hit, covered.useNdc);
+      if (covered) return remember(build(covered.hit, covered.useNdc));
       // One repackager NDC reading not covered does not decide it while others may still answer.
       const notCovered = answers.find((a) => a.hit.coverage === 'not_covered');
       if (notCovered && !exactNotCovered) exactNotCovered = notCovered;
@@ -1628,10 +1793,10 @@ async function lookupMedicareGov({ drugName, ndc, hintNdc, planId, year, strictN
     }
   }
 
-  if (exactNotCovered) return build(exactNotCovered.hit, exactNotCovered.useNdc);
+  if (exactNotCovered) return remember(build(exactNotCovered.hit, exactNotCovered.useNdc));
   if (otherCovered) {
     // No exact NDC answered; a sibling product (same ingredient) is covered.
-    return build(otherCovered.hit, otherCovered.useNdc, { productNote: 'closest_product' });
+    return remember(build(otherCovered.hit, otherCovered.useNdc, { productNote: 'closest_product' }));
   }
   if (otherNotCovered) {
     // Only brand / other-strength / other-release NDCs read not covered —
@@ -2268,7 +2433,7 @@ function formatFormularyText(result) {
     lines.push(`NAME NOT VERIFIED: RxNorm was unreachable, so "${result.inputName || result.drugName}" was priced exactly as typed, without a spelling check. Show "(name not verified)" and ask the agent to confirm the drug name.`);
   }
   if (result.nameCorrection) {
-    lines.push(`NAME AUTO-CORRECTED: ${result.nameCorrection.from} → ${result.nameCorrection.to} (auto-corrected, verify). Show the verify note on the row; do not also ask "Did you mean …?".`);
+    lines.push(`NAME AUTO-CORRECTED: ${result.nameCorrection.to} (from '${result.nameCorrection.from}'). Show the compact correction on the row; do not also ask "Did you mean …?".`);
   }
   if (result.edDrug) {
     lines.push('ED DRUG: Part D excludes ED use. Quote each plan with its label below exactly; never call it "not confirmed" when a plan answered.');
@@ -2441,6 +2606,8 @@ module.exports = {
   lookupSunfireCoverage,
   lookupHumanaFhir,
   lookupMedicareGov,
+  lookupMedicareGovProviderPlans,
+  extractPlanIdsFromSearch,
   lookupConsumerFormulary,
   costSharePlanCandidates,
   medicareGovFetch,

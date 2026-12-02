@@ -61,6 +61,7 @@ function shortDoctor(d) {
 // A ranking ask over the whole county ("plans that cover the most of her doctors", "top 3", "rank").
 // "all Dade Core plans", "every core plan in Broward", "core plans in Miami-Dade".
 const CORE_ALL_RE = /\b(?:all|every|each)\s+(?:the\s+|of\s+the\s+)?(?:(?:miami[-\s]?)?dade\s+|broward\s+)?core\s+plans?\b|\bcore\s+plans?\s+(?:in|for|across)\s+(?:miami[-\s]?)?(?:dade|broward)\b/i;
+const FIND_ALL_PLANS_RE = /\bfind\s+all\s+plans\b|\ball\s+plans\s+(?:which|that|who)\s+(?:include|cover|accept|have|take)\b|\bwhich\s+plans\s+(?:include|cover|accept|have|take)\b|\b(?:find|show|list|search)\s+(?:all\s+|every\s+)?(?:the\s+)?plans?\s+(?:which|that|who)\s+(?:include|cover|accept|have|take)\b/i;
 const CORE_ALL_LINE = 'Core plans: every regular (non-SNP) plan on the county grid, every carrier.';
 /** Max offered to search other 2027 plans where a must-keep doctor is in network. */
 
@@ -87,6 +88,23 @@ function acceptedInNetworkSearchOffer(msgs, lastUserAt) {
   if (!/^(?:yes|yeah|yep|yup|sure|ok|okay|please|pls|si|sí)\b/i.test(latest) && !/\byes\b[\s\S]{0,80}\b(?:search|run)\b/i.test(latest)) return false;
   const prev = [...list.slice(0, i)].reverse().find((m) => m && m.role === 'assistant');
   return Boolean(prev && inNetworkSearchOfferText(messageText(prev)));
+}
+function declinedInNetworkSearchOffer(msgs, lastUserAt) {
+  const list = Array.isArray(msgs) ? msgs : [];
+  const i = lastUserAt != null && lastUserAt >= 0 ? lastUserAt : list.map((m) => m && m.role).lastIndexOf('user');
+  if (i < 0) return false;
+  const latest = messageText(list[i]).trim();
+  if (!/^(?:no|nope|nah|no thanks|no thank you|don't|do not|skip|pass)\b/i.test(latest)) return false;
+  const prev = [...list.slice(0, i)].reverse().find((m) => m && m.role === 'assistant');
+  return Boolean(prev && inNetworkSearchOfferText(messageText(prev)));
+}
+/** Already offered, accepted, or declined in this thread — do not ask again. */
+function inNetworkSearchOfferConsumed(msgs) {
+  const list = Array.isArray(msgs) ? msgs : [];
+  if (list.some((m) => m && m.role === 'assistant' && inNetworkSearchOfferText(messageText(m)))) return true;
+  if (acceptedInNetworkSearchOffer(list)) return true;
+  if (declinedInNetworkSearchOffer(list)) return true;
+  return false;
 }
 const RANK_ASK_RE = /\bcover(?:s|ing)?\s+(?:the\s+)?most\b|\bmost\s+of\s+(?:her|his|their|the)\s+(?:\d+\s+)?doctors\b|\btop\s+\d\b|\brank(?:ed|ing)?\b|\bbest\s+plans?\s+for\s+(?:her|his)\s+doctors\b/i;
 const WANTS_ALTERNATIVES_RE = /\b(?:something|anything|options?|plans?)\s+(?:that(?:'s| is)\s+)?better\b|\bbetter\s+(?:options?|plans?|fit|deal)\b|\b(?:any\s+)?other\s+(?:options?|plans?)\b|\balternatives?\b|\bwhat\s+else\b|\bsee\s+what\s+else\b|\bshop(?:ping)?\s+around\b|\bsomething\s+else\b|\b(?:comparable|similar)\s+(?:to|plans?|options?)\b|\bplans?\s+(?:comparable|similar)\b|\banother\s+(?:\w+\s+){0,3}(?:option|plan)s?\b|\bgiveback\s+options?\b|\blooking\s+for\s+(?:another|other|a\s+different)|\b(?:suggest|recommend|find)\s+(?:(?:me|her|him|us|some|a few|better|other)\s+)*(?:plans?|options?)\b|\bfind\s+better\b/i;
@@ -878,6 +896,10 @@ function comparisonAskText(messages, baseText) {
     // plans" and its plan list held the Aetna comparison column (Maura, 2026-10-07).
     if (/structured facts only/i.test(mt)) continue;
     if (R.isExclusivePlanSet(lastUserText)) break;
+    // A later named-set / exclusive / 2+ typed IDs replaces "shop alternatives" for this thread.
+    const lastNamedCount = new Set((lastUserText.match(/\b[HR]\d{4}-\d{3}/gi) || []).map((x) => x.toUpperCase())).size;
+    if (lastNamedCount >= 2 && /\b(?:compare|show|use|run|go with|lets? do|look\s+only|check)\b/i.test(lastUserText)
+      && !/\b(?:add|include)\b/i.test(lastUserText)) break;
     if (!WANTS_ALTERNATIVES_RE.test(mt) && !R.impliesCompareToCurrentPlan(mt)) continue;
     lines.push('Wants alternatives to the named plan(s).');
     // Plan IDs she typed with that ask — unless the recent messages already carry them.
@@ -911,7 +933,7 @@ function comparisonAskText(messages, baseText) {
     // "Search all Dade Core plans for Dr X. What does she take?": every regular (non-SNP) plan on the county grid,
     // every carrier — not Devoted's "CORE" plans, not the last comparison's plans, no Medicaid / C-SNP questions
     // (Yahoska, 2026-10-17: "I asked what core plans, not just Devoted … I want to see what's in network").
-    if (CORE_ALL_RE.test(t)) {
+    if (CORE_ALL_RE.test(t) || FIND_ALL_PLANS_RE.test(t)) {
       lines.push('Rank all eligible plans.');
       lines.push(CORE_ALL_LINE);
       if (/\b(?:miami[-\s]?)?dade\b/i.test(t)) lines.push('County: Miami-Dade.');
@@ -1095,8 +1117,15 @@ function comparisonAskText(messages, baseText) {
           };
           cur.forEach((id) => add(named(id)));
           namedOnly.forEach(add);
+          // Extra carrier next to typed IDs ("…H5420-001, H4140-022, and Devoted"): keep the IDs
+          // and ask "Which Devoted plan?". Never drop the carrier. Never invent a plan ID for it
+          // (Carla Nguyen: "also show Solis" must not add H0982-007).
+          const extraCarriers = R.extraCarriersBesideIds(t).filter((name) => {
+            return !set.some((p) => R.carrierOfPlan(p) === name || carrierOf(`${p.name} ${p.planId}`) === name);
+          });
           lines.push(`Named plan set: ${set.map((pl) => `${pl.name} (${pl.planId})`).join('; ')}.`);
           if (exclusive) lines.push('Exclusive named plan set.');
+          for (const name of extraCarriers) lines.push(`Which plan: ${name}.`);
         }
       }
       if (idsNamed >= 2 || exclusive) break;
@@ -2157,8 +2186,8 @@ const isHmoTab = (c) => String((c.grid && c.grid.type) || '').toUpperCase() === 
 // Doctors HealthCare: one network for every H4140 plan (Yahoska, 2026-10-07).
 // HealthSun: one 2027 directory covers its HMO plans in a county (Yahoska sent the PDF, 2026-10-07).
 const SINGLE_NETWORK_CARRIERS = ['Solis', 'CarePlus', 'Doctors HealthCare', 'HealthSun'];
-// A listing is plan-level In, a miss is never Out: CarePlus's PDF says "partial list"; HealthSun's
-// has no NPIs, so its match is by name and can miss a real listing.
+// A listing is plan-level In. A PDF-only miss is never Out (partial list / name match).
+// Both the PDF and medicare.gov checked and missed → Out (bothSourcesMiss).
 const PARTIAL_DIRECTORY_CARRIERS = ['CarePlus', 'HealthSun'];
 function isPartialDirectory(d, carrier) {
   if (!PARTIAL_DIRECTORY_CARRIERS.includes(carrier)) return false;
@@ -2261,9 +2290,13 @@ function namedPlanColumns(named, matrix, doctors) {
         checkPending: Boolean(pending),
         directoryFinished: dirDone,
         carrierHit,
-        sharedNetworkTwinIn: Boolean(carrier && carrierHitIsPlanHit(carrier, np.planId) && carrierHit && !locOon),
+        sharedNetworkTwinIn: Boolean(
+          carrier && carrierHitIsPlanHit(carrier, np.planId) && carrierHit && !locOon
+          && !(net && (net.planLevelOnly || net.source === 'medicare.gov'))
+        ),
         partialDirectory: (isPartialDirectory(d, carrier) || incompleteGuest) && (dirDone || carrierWasAttempted(d, carrier)),
         orgCompleteMiss: carrier === 'HealthSun' && doctorIsOrg(d),
+        bothSourcesMiss: Boolean(net && net.bothSourcesMiss),
       });
       if (status === NS.STATUS.IN) col.in.push(who);
       else if (status === NS.STATUS.OUT) col.out.push(who);
@@ -2339,20 +2372,36 @@ function careplusFlag(docs) {
   });
   if (usedGuest) return '';
   const listed = [];
+  const mgovListed = [];
   let unchecked = 0;
   let missed = 0;
+  let bothMiss = 0;
+  let blocked = 0;
   for (const d of docs || []) {
     const net = (d.networks || []).find((x) => /careplus/i.test(String(x.carrier)));
     if (net && net.inNetwork && (net.directoryMatches || []).length) {
       const m = net.directoryMatches[0];
       listed.push(`${titleCase(shortDoctor(d))} = ${m.name} (p. ${m.pages.join(', ')})`);
+    } else if (net && net.inNetwork && (net.source === 'medicare.gov' || net.planLevelOnly)) {
+      const ids = (net.plans || []).map(planIdOf).filter(Boolean).join(', ');
+      mgovListed.push(`${titleCase(shortDoctor(d))}${ids ? ` (${ids})` : ''}`);
     } else if (!net || net.status !== 'checked') unchecked += 1;
-    else missed += 1;
+    else {
+      missed += 1;
+      if (net.bothSourcesMiss) bothMiss += 1;
+      if (net.medicareGovBlocked) blocked += 1;
+    }
   }
-  const found = listed.length ? ` Listed: ${listed.join('; ')}.` : '';
-  const miss = missed ? ` ${missed} not listed — the CarePlus PDF is a partial list, so that is "not confirmed", not Out; verify at CarePlusHealthPlans.com/FindCare.` : '';
+  let asOf = '';
+  try { asOf = require('./careplusDirectory').careplusIndexAsOfLabel() || ''; } catch (_) { asOf = ''; }
+  const found = listed.length ? ` Listed in directory: ${listed.join('; ')}.` : '';
+  const mgov = mgovListed.length ? ` Listed on medicare.gov: ${mgovListed.join('; ')}.` : '';
+  const miss = bothMiss
+    ? ` ${bothMiss} not in carrier directory or medicare.gov.`
+    : (missed ? ` ${missed} not listed — the CarePlus PDF is a partial list, so that is "not confirmed", not Out; verify at CarePlusHealthPlans.com/FindCare.` : '');
+  const blockedNote = blocked ? ' medicare.gov blocked, retry in a few min.' : '';
   const unch = unchecked ? ` ${unchecked} not checked (no 2027 CarePlus directory loaded for this county yet).` : '';
-  return `⚠️ CarePlus: checked by name against the 2027 CarePlus county provider directory PDF (updated Sep 17, 2026; no NPIs).${found}${miss}${unch}`;
+  return `⚠️ CarePlus: 2027 county PDF (${asOf ? `updated ${asOf}` : 'updated Sep 2026'}; partial) + medicare.gov.${found}${mgov}${miss}${blockedNote}${unch}`;
 }
 
 /** The carrier's live directory answered for this doctor (not pending, not failed, identity confirmed). */
@@ -2490,8 +2539,17 @@ function identityIssue(d) {
 }
 
 
-/** Rule 10: the doctor as matched — full name + specialty/NPI; unconfirmed matches flagged. */
-function doctorLabel(d) {
+function shortSpecialtyTerm(d) {
+  const specName = displaySpecialty(d);
+  if (!specName) return '';
+  const first = String(specName).split(/[,;/]| and /i)[0].trim();
+  if (!first) return '';
+  if (first.length <= 20) return titleCase(first);
+  return titleCase(first.slice(0, 20).replace(/\s+\S*$/, '').trim() || first.slice(0, 20));
+}
+
+/** Rule 10: name + NPI by default. Short specialty only on an identity flag, a same-name clash, or when she asks. */
+function doctorLabel(d, opts = {}) {
   const asked = titleCase(shortDoctor(d));
   const issue = d && d.identityPending !== undefined ? d.identityPending : identityIssue(d);
   const flag = issue === 'wrong' ? ' ⚠️ wrong doctor — tell me who'
@@ -2501,12 +2559,13 @@ function doctorLabel(d) {
   const askedWords = plainWords(asked);
   const same = askedWords.length > 0 && askedWords.every((w) => plainWords(matched).includes(w)) && !lastNameOnly(d);
   const name = same ? matched : `${matched} (asked: ${asked})`;
-  const specName = displaySpecialty(d);
-  const spec = specName ? ` · ${titleCase(specName)}` : '';
+  const showSpec = Boolean(flag || issue || lastNameOnly(d) || opts.sameNameClash || opts.askSpecialty);
+  const spec = showSpec ? shortSpecialtyTerm(d) : '';
+  const specBit = spec ? ` · ${spec}` : '';
   const npi = d.npi ? ` · NPI ${d.npi}` : '';
   // A raw "&" in a markdown table cell is how "Physical Medicine & Rehabilitation" wrapped
   // into a second doctor row (Carol Anier, 2026-11-25). "and" is the same word and stays in one cell.
-  return `${name}${spec}${npi}${flag}`.replace(/\s*&\s*/g, ' and ').replace(/\s*\|\s*/g, ' / ');
+  return `${name}${specBit}${npi}${flag}`.replace(/\s*&\s*/g, ' and ').replace(/\s*\|\s*/g, ' / ');
 }
 
 function countsOf(p, n) {
@@ -2550,12 +2609,23 @@ function dentalRowCell(d, p) {
   return DENTAL.dentalCell(d.dental, p.planId, p.carrier || carrierKey(p.name) || '');
 }
 
+function careplusMissCell(d, p) {
+  return R.NOT_CONFIRMED_CELL;
+}
+
 /** Doctors down the side, plans across the top. */
-function gridTable(doctors, plans) {
+function gridTable(doctors, plans, opts = {}) {
   if (!plans.length) return '';
   const n = doctors.length;
   const head = `| Doctor | ${plans.map(shortPlanHeader).join(' | ')} |`;
   const sep = `|---|${plans.map(() => '---').join('|')}|`;
+  const askSpecialty = /\bspecialt/i.test(String(opts.askText || ''));
+  const nameKeyOf = (d) => plainWords(shortDoctor(d)).join(' ');
+  const keys = doctors.map(nameKeyOf);
+  const clashOf = (d) => {
+    const k = nameKeyOf(d);
+    return Boolean(k) && keys.filter((x) => x === k).length > 1;
+  };
   const grid = doctors.map((d) => {
     const who = shortDoctor(d);
     if (isDentalProvider(d)) return plans.map((p) => dentalRowCell(d, p));
@@ -2563,11 +2633,11 @@ function gridTable(doctors, plans) {
       p.in.includes(who) ? CELL.in
         : (p.inCarrier || []).includes(who) ? CELL.inCarrier
           : p.out.includes(who) ? CELL.out
-            : (p.notConfirmed || []).includes(who) ? R.NOT_CONFIRMED_CELL
+            : (p.notConfirmed || []).includes(who) ? careplusMissCell(d, p)
             : unknownCell(d, p.carrier || carrierKey(p.name))
     ));
   });
-  const rows = doctors.map((d, i) => `| ${doctorLabel(d)} | ${grid[i].join(' | ')} |`);
+  const rows = doctors.map((d, i) => `| ${doctorLabel(d, { sameNameClash: clashOf(d), askSpecialty })} | ${grid[i].join(' | ')} |`);
   // The count row is tallied from the cells drawn above — never from separate lists, so it always
   // matches what she sees (Maura, 2026-10-07: Aetna grid counts did not match the cells).
   // A dentist row is drawn but left out of the medical tally (Gerry Cabrera, 2026-10-19: Fraga ❌ counted as a miss).
@@ -2761,7 +2831,7 @@ function isDoctorOnlyColumnFollowUp(t, msgs) {
   const text = String(t || '').trim();
   if (!text) return false;
   if (R.isExclusivePlanSet(text)) return false;
-  if (RANK_ASK_RE.test(text) || CORE_ALL_RE.test(text)) return false;
+  if (RANK_ASK_RE.test(text) || CORE_ALL_RE.test(text) || FIND_ALL_PLANS_RE.test(text)) return false;
   if (R.csnpRunAsk && R.csnpRunAsk(text)) return false;
   if (/\brun\s+(?:other|more)\s+plans\b/i.test(text)) return false;
   if (WANTS_ALTERNATIVES_RE.test(text)) return false;
@@ -3554,19 +3624,26 @@ function selectComparison(doctors, askText, opts = {}) {
   if (missing.length) {
     // Each candidate with what she needs to tell them apart: specialty, city, NPI (Robert and Andrea, 2026-10-19).
     const fmt = (x) => { const bits = [x.specialty, x.city, x.npi ? `NPI ${x.npi}` : ''].filter(Boolean); return `${x.name}${bits.length ? ` (${bits.join(', ')})` : ''}`; };
+    const priorAsk = String((opts.messages || []).filter((m) => m && m.role === 'assistant').map(messageText).join('\n'));
+    const alreadyAsked = (d) => {
+      const asked = `"${titleCase(shortDoctor(d))}"`;
+      return /No exact match for:/.test(priorAsk) && priorAsk.includes(asked);
+    };
     // One short bullet per doctor, newest-first reading order kept; the parts the answer parser reads
     // ("No exact match", "\"Name\" — did you mean X (", "closest:") are unchanged.
-    const per = missing.map((d) => {
+    const per = missing.filter((d) => !alreadyAsked(d)).map((d) => {
       const asked = `"${titleCase(shortDoctor(d))}"`;
       // Several real people with exactly this name (a PA and a dentist): all of them, never a silent pick (Jorge Rivero, 2026-10-20).
       if ((d.suggestions || []).some((x) => x && x.sameName)) return `${asked} — more than one provider with this name: ${d.suggestions.slice(0, 4).map(fmt).join('; ')}`;
-      const sug = (d.suggestions || []).slice(0, 2);
+      const sug = (d.suggestions || []).slice(0, 1);
       if (sug[0] && sug[0].spelling) return `${asked} — did you mean ${fmt(sug[0])}? (looks like a spelling difference)`;
       return `${asked}${sug.length ? ` — closest: ${sug.map(fmt).join('; ')}` : ' — not found. Spelling, or specialty / office?'}`;
     });
-    const anyTypo = missing.some((d) => d.suggestions && d.suggestions[0] && d.suggestions[0].spelling);
-    const example = `${titleCase(shortDoctor(missing[0]))} = Dr. Full Name`;
-    doctorQs.push(`No exact match for:\n${per.map((x) => `• ${x}`).join('\n')}\n${anyTypo ? 'Reply "yes" to use the spelling found, or' : 'Reply'} "${example}".`);
+    if (per.length) {
+      const anyTypo = missing.some((d) => d.suggestions && d.suggestions[0] && d.suggestions[0].spelling);
+      const example = `${titleCase(shortDoctor(missing[0]))} = Dr. Full Name`;
+      doctorQs.push(`No exact match for:\n${per.map((x) => `• ${x}`).join('\n')}\n${anyTypo ? 'Reply "yes" to use the spelling found, or' : 'Reply'} "${example}".`);
+    }
   }
   const wrong = docs.filter((d) => d.identityPending === 'wrong');
   if (wrong.length) {
@@ -3604,6 +3681,11 @@ function selectComparison(doctors, askText, opts = {}) {
     }
     if (snpUnknownKinds.has('csnp') && elig.csnp === 'unknown') {
       qs.push('Does {client} have a C-SNP qualifying chronic condition, confirmed by diagnosis? — Yes (which one) / No. (C-SNPs stay out until confirmed.)');
+    }
+    if (elig.medicaid === 'unsure' || elig.csnp === 'unsure') {
+      if (!out.flags.some((f) => /D-SNP\/C-SNP plans left out/.test(f))) {
+        out.flags.push('D-SNP/C-SNP plans left out until confirmed.');
+      }
     }
     if (doctorQs.length) qs.push(doctorQs.join(' Also: '));
     const top = out.columns;
@@ -3689,7 +3771,7 @@ function selectComparison(doctors, askText, opts = {}) {
   // Medical-group carrier rules win over a directory In (BHMG / UM PCP — Yahoska).
   const cols = [...new Set([...(out.columns || []), ...(out.ranked || [])])];
   for (const line of GROUPS.applyGroupRulesToColumns(cols, docs, shortDoctor, groupYear)) out.flags.push(line);
-  const keepNote = mustKeepCoverageNote(docs, out.columns);
+  const keepNote = mustKeepCoverageNote(docs, out.columns, opts.messages);
   if (keepNote && !(out.flags || []).includes(keepNote)) (out.flags || (out.flags = [])).push(keepNote);
   // Standing rule: the client's current plan always comes first in every comparison table.
   out.columns = LW.currentPlanFirst(out.columns || [], curAskIds);
@@ -3706,7 +3788,8 @@ function planLine(p, total) {
   return `- ${p.name} (${p.planId}) — ${countText(p, total)}${outs}${nc}${unk}`;
 }
 
-function mustKeepCoverageNote(doctors, columns) {
+function mustKeepCoverageNote(doctors, columns, msgs) {
+  if (inNetworkSearchOfferConsumed(msgs)) return '';
   const cols = columns || [];
   if (!cols.length) return '';
   const bits = [];
@@ -3753,8 +3836,8 @@ function batchSummaryForModel(doctors, askText, opts = {}) {
       : 'DOCTOR × PLAN TABLE (selected by the Doctor/Drug Comparison Table Rules — copy the header and the table as-is):');
     lines.push(sel.header);
     lines.push('');
-    lines.push(gridTable(sel.doctors, sel.columns));
-    lines.push(R.LEGEND + (sel.columns.some((p) => (p.inCarrier || []).length) ? ` · ${R.IN_STAR_LEGEND}` : ''));
+    lines.push(gridTable(sel.doctors, sel.columns, { askText }));
+    lines.push(tableLegend(askText, sel.columns, opts.messages));
     lines.push('Top plans by count:');
     sel.columns.forEach((p) => lines.push(planLine(p, total)));
     extrasLines(sel).forEach((l) => lines.push(l));
@@ -3954,6 +4037,7 @@ function drugCell(row, unsureNotCovered, result, opts = {}) {
     return `${EXP.formatMedCell(row, null, { showQl: opts.showQl })}${mixed}${unknown}`.replace(/\s+/g, ' ').trim();
   }
   if (/form_not_found/.test(String(row.reason || ''))) return `${R.NOT_CONFIRMED_CELL} (form not found)`;
+  if (/medicare_gov_blocked/.test(String(row.reason || ''))) return 'medicare.gov blocked, retry in a few min';
   return R.NOT_CONFIRMED_CELL;
 }
 
@@ -3980,7 +4064,8 @@ function drugLabel(r, name) {
   if (nc) return nc.suggestion ? `❓ '${nc.input}' — did you mean ${nc.suggestion}?` : `❓ '${nc.input}' — not a drug name RxNorm knows, check spelling`;
   if (r && r.nameCorrection) {
     const rest = name.toLowerCase().startsWith(r.nameCorrection.to.toLowerCase()) ? name.slice(r.nameCorrection.to.length).trim() : '';
-    return `${r.nameCorrection.from} → ${r.nameCorrection.to}${rest ? ` ${rest}` : ''} (auto-corrected, verify)`;
+    const shown = `${r.nameCorrection.to}${rest ? ` ${rest}` : ''}`;
+    return `${shown} (from '${r.nameCorrection.from}')`;
   }
   // RxNorm was unreachable: priced as typed, spelling unchecked.
   if (r && r.nameUnverified) return `${titleCase(name)} (name not verified)`;
@@ -4205,12 +4290,16 @@ function coreAllAnswer(doctors, askText) {
     }
   }
   inList.sort((a, b) => b.nIn - a.nIn || a.p.planId.localeCompare(b.p.planId));
+  const carriers = [...new Set(cols.map(carrierOf).filter(Boolean))];
+  lines[1] = `Searched ${cols.length} regular MA plans across ${carriers.length} carrier${carriers.length === 1 ? '' : 's'} in ${county} (no C-SNP / D-SNP / QMB).`;
   lines.push(`✅ **In network (${inList.length})**`);
   if (inList.length) for (const { p, nIn } of inList) lines.push(`- ${label(p)}${docs.length > 1 ? ` — ${nIn}/${docs.length} in` : ''}`);
   else lines.push('- none confirmed');
   const sum = (m) => [...m.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${c} (${n})`).join(', ');
   const nOut = [...outBy.values()].reduce((a, b) => a + b, 0);
   const nUnk = [...unkBy.values()].reduce((a, b) => a + b, 0);
+  const rest = cols.length - inList.length;
+  if (rest) lines.push('', `${rest} other plan${rest === 1 ? '' : 's'}: ${[nOut ? `${nOut} not listed` : '', nUnk ? `${nUnk} not confirmed` : ''].filter(Boolean).join(', ')} — ❔ is not Out.`);
   if (nOut) lines.push('', `❌ Not listed (${nOut}): ${sum(outBy)}`);
   if (nUnk) lines.push('', `❔ Not confirmed (${nUnk}): ${sum(unkBy)} — never assume not in network`);
   return lines.join('\n');
@@ -4238,6 +4327,12 @@ function renderedAnswer(doctors, askText, opts = {}) {
   const drugsIn = dropSupersededNameChecks(opts.drugs || [], askText);
   return withTimedOutNote(renderedAnswerRaw(doctors, askText, { ...opts, drugs: drugsIn }), doctors, drugsIn, { recheck: Boolean(opts.recheck) });
 }
+function tableLegend(askText, columns, messages) {
+  const compact = LW.lastTablePlanIds(messages || []).length > 0;
+  const base = compact ? R.COMPACT_LEGEND : R.LEGEND;
+  return base + ((columns || []).some((p) => (p.inCarrier || []).length) ? ` · ${R.IN_STAR_LEGEND}` : '');
+}
+
 function renderedAnswerRaw(doctors, askText, opts = {}) {
   const { answered = false, drugs = [], medsUnreadable = false } = opts;
   if (String(askText || '').includes(CORE_ALL_LINE)) {
@@ -4252,8 +4347,7 @@ function renderedAnswerRaw(doctors, askText, opts = {}) {
   // The grid message is the title, the grid, its legend and the meds — nothing else. "Why these plans" (and its
   // Excluded list) is gone; notes, warnings and questions go in a SEPARATE message after the grid (Yahoska,
   // 2026-10-17: "TOO MUCH TEXT … questions underneath the grid, I'm not looking at that … 2 separate messages").
-  const lines = [sel.header, '', gridTable(sel.doctors, top), '',
-    R.LEGEND + (top.some((p) => (p.inCarrier || []).length) ? ` · ${R.IN_STAR_LEGEND}` : '')];
+  const lines = [sel.header, '', gridTable(sel.doctors, top, { askText }), '', tableLegend(askText, top, opts.messages)];
   const showQl = R.quantityLimitsChoice(askText) === true;
   const meds = medsTable(drugs, top, sel.meds, { showQl, askText });
   if (meds) {
@@ -4263,11 +4357,15 @@ function renderedAnswerRaw(doctors, askText, opts = {}) {
   else if (medsUnreadable) lines.push('', '**Meds**', '', R.MEDS_UNREADABLE);
   const follow = [];
   if (sel.needCounty) follow.push(R.COUNTY_QUESTION);
-  if (meds && medsHaveQuantityLimits(drugs, top) && !showQl) follow.push(R.QL_OFFER);
-  // A checked plan with the same doctor results as a column (H1045-018 vs H1045-001) is named, not dropped.
-  const twins = (sel.sameNetwork || []).slice(0, 4).map((x) => `${x.plan.planId} = same doctor results as ${x.twin.planId}`);
+  // Quantity-limit offer lives on the newest export card chip only — never a server follow-up line.
+  // A checked plan with the same doctor results as a column (H1045-018 vs H1045-001) is named, not dropped —
+  // but never on a plan set she named (twins are ranking-only).
+  const twins = sel.named ? [] : (sel.sameNetwork || []).slice(0, 4).map((x) => `${x.plan.planId} = same doctor results as ${x.twin.planId}`);
   if (twins.length) follow.push(`Also checked: ${twins.join('; ')}.`);
-  for (const f of (sel.flags || []).filter((x) => /confirmed at enrollment|^⚠️ Not offered in |^⚠️ [^:\n]+: no eligible plan|in Max's plan data|left out since you asked for|^Ranking left out /.test(x))) follow.push(f);
+  for (const f of (sel.flags || []).filter((x) => /confirmed at enrollment|^⚠️ Not offered in |^⚠️ [^:\n]+: no eligible plan|in Max's plan data|left out since you asked for|^Ranking left out |D-SNP\/C-SNP plans left out/.test(x))) follow.push(f);
+  for (const name of [...String(askText || '').matchAll(/^Which plan:\s*(.+?)\.?$/gm)].map((m) => m[1].replace(/\.$/, '').trim()).filter(Boolean)) {
+    follow.push(`⚠️ Which ${name} plan?`);
+  }
   // A carrier name she typed that matches no carrier: said, never dropped silently.
   const notRecognized = ((String(askText || '').match(/^Carriers not recognized:\s*([^\n]+?)\.?$/gm) || []).pop() || '').replace(/^Carriers not recognized:\s*/, '').replace(/\.$/, '');
   for (const name of notRecognized.split(' | ').filter(Boolean)) follow.push(`⚠️ Couldn't match "${name}" to a carrier or plan — not included. Which carrier or plan did you mean?`);
@@ -4393,6 +4491,41 @@ const MODEL_DOCTOR_MATCH_RE = /no exact match|did you mean|closest(?: real)? (?:
  * Server-rendered table first, then at most a few short lines of the model's own notes. Any
  * table, legend or per-doctor bullet the model wrote is dropped — the rendered table is the answer.
  */
+function selectModelNotes(blob, rendered) {
+  const rowNames = [...String(rendered || '').matchAll(/^\| ([^|]+?) \|/gm)].map((m) => m[1].trim())
+    .filter((n) => !/^(Doctor|Drug|Med|\*\*Doctors\*\*|---)/i.test(n))
+    .map((n) => n.replace(/\s*·\s*NPI\b.*$/i, '').replace(/\*|\(.*$/g, '').trim().split(/\s+/).pop().toLowerCase()).filter((w) => w.length >= 3);
+  const statusWord = /\b(in[-\s]?network|not in network|out(?:\s+of\s+network)?|not confirmed|unchecked|not listed|in\*?|tier|covered)\b|✅|❌|❔/i;
+  const serverMeds = /^\*\*Meds\*\*$/m.test(rendered);
+  const notes = String(blob || '').split('\n').filter((l) => {
+    const t = l.trim();
+    if (!t) return false;
+    if (/^\|/.test(t)) return false;
+    if (/^(\*\*)?(Doctors ×|Doctors x|Why these plans|Meds\b|Doctor network|DOCTOR × PLAN)/i.test(t)) return false;
+    if (/^(✅ In|T = tier)/.test(t)) return false;
+    if (/^(?:#+\s*)?\**\s*(?:medications?|meds|medicamentos?|medicinas?)\b[^|?]{0,50}$/i.test(t)) return false;
+    if (!serverMeds && /^[❔✅❌]/u.test(t)) return false;
+    if (/do you want the benefits or the excel\/?pdf export/i.test(t)) return false;
+    if (/\bis removed,?\s+so only\b/i.test(t)) return false;
+    if (/not confirmed[\s\S]{0,120}(?:don'?t|do not|never)\s+(?:read|assume|treat)[\s\S]{0,40}out of network/i.test(t)) return false;
+    if (/\?\s*$/.test(t)) return true;
+    if (/saved (?:in\/out )?results|fell back|re-?ran (?:a|the) comparison|server (?:re-?ran|comparison)/i.test(t)) return false;
+    const mentionsRow = rowNames.some((w) => t.toLowerCase().includes(w)) || /\b[HR]\d{4}-\d{3}/i.test(t);
+    if (/^[-•*]|^\d+[.)]\s/.test(t) && (mentionsRow || statusWord.test(t))) return false;
+    if (mentionsRow && (statusWord.test(t) || /^\**[^a-z]*\b[HR]\d{4}-\d{3}[^|]{0,60}:?\**:?$/i.test(t) || t.length <= 90)) return false;
+    return true;
+  }).filter((l) => !/^\**\s*(?:why these plans|excluded:)/i.test(l.trim()))
+    .filter((l) => noteFitsGrid(l, rendered))
+    .filter((l) => !/do you want the benefits or the excel\/?pdf export/i.test(l))
+    .filter((l) => {
+      const server = String(splitFollowUp(rendered).followUp || '');
+      const t = l.replace(/^⚠️\s*/, '').trim().toLowerCase();
+      return !t || !server.toLowerCase().includes(t.slice(0, Math.min(40, t.length)));
+    });
+  notes.sort((a, b) => Number(/\?\s*$/.test(b.trim())) - Number(/\?\s*$/.test(a.trim())));
+  return notes.slice(0, 2);
+}
+
 function enforceRenderedTable(replyText, rendered) {
   if (!rendered) return dropDanglingListLines(replyText);
   const serverAsksDoctors = /No exact match for:/.test(splitFollowUp(rendered).followUp || '');
@@ -4400,42 +4533,15 @@ function enforceRenderedTable(replyText, rendered) {
     .filter((l) => !(serverAsksDoctors && !rendered.includes(l.trim()) && (MODEL_DOCTOR_MATCH_RE.test(l) || /^\s*[•]/.test(l))))
     .join('\n'));
   if (reply.includes(rendered)) {
-    // The model copied the table and wrote its notes under it: those notes are the follow-up message.
-    const fit = (x) => x.split('\n').filter((l) => !l.trim() || noteFitsGrid(l, rendered)).join('\n').trim();
-    const rest = fit(reply.slice(reply.indexOf(rendered) + rendered.length).trim());
-    const before = fit(reply.slice(0, reply.indexOf(rendered)).trim());
-    if (rendered.includes(FOLLOW_UP_MARKER)) return [before, rendered, rest].filter(Boolean).join('\n');
-    return rest || before ? `${rendered}\n\n${FOLLOW_UP_MARKER}\n${[before, rest].filter(Boolean).join('\n')}` : rendered;
+    const rest = reply.slice(reply.indexOf(rendered) + rendered.length).trim();
+    const before = reply.slice(0, reply.indexOf(rendered)).trim();
+    const kept = selectModelNotes([before, rest].filter(Boolean).join('\n'), rendered);
+    if (!kept.length) return rendered;
+    return rendered.includes(FOLLOW_UP_MARKER) ? `${rendered}\n${kept.join('\n')}` : `${rendered}\n\n${FOLLOW_UP_MARKER}\n${kept.join('\n')}`;
   }
-  const rowNames = [...rendered.matchAll(/^\| ([^|]+?) \|/gm)].map((m) => m[1].trim())
-    .filter((n) => !/^(Doctor|Drug|Med|\*\*Doctors\*\*|---)/i.test(n))
-    .map((n) => n.replace(/\s*·\s*NPI\b.*$/i, '').replace(/\*|\(.*$/g, '').trim().split(/\s+/).pop().toLowerCase()).filter((w) => w.length >= 3);
-  const statusWord = /\b(in[-\s]?network|not in network|out(?:\s+of\s+network)?|not confirmed|unchecked|not listed|in\*?|tier|covered)\b|✅|❌|❔/i;
-  const serverMeds = /^\*\*Meds\*\*$/m.test(rendered);
-  const notes = reply.split('\n').filter((l) => {
-    const t = l.trim();
-    if (!t) return false;
-    if (/^\|/.test(t)) return false;
-    if (/^(\*\*)?(Doctors ×|Doctors x|Why these plans|Meds\b|Doctor network|DOCTOR × PLAN)/i.test(t)) return false;
-    if (/^(✅ In|T = tier)/.test(t)) return false;
-    // The model's own meds heading ("**Medications (2027)**", "### Meds", "Medicamentos:") never rides
-    // under the server table: its rows were dropped above, so it would stand alone over nothing
-    // (Martin Wiesenthal, 2026-10-09).
-    if (/^(?:#+\s*)?\**\s*(?:medications?|meds|medicamentos?|medicinas?)\b[^|?]{0,50}$/i.test(t)) return false;
-    // Same for its legend lines when the server built no meds table to explain.
-    if (!serverMeds && /^[❔✅❌]/u.test(t)) return false;
-    if (/\?\s*$/.test(t)) return true;
-    // The model's own per-doctor / per-plan restatement (bullets, "**Plan (ID):** …" lines, plan
-    // headers) and any "fell back to saved results" story never ride under the server table.
-    if (/saved (?:in\/out )?results|fell back|re-?ran (?:a|the) comparison|server (?:re-?ran|comparison)/i.test(t)) return false;
-    const mentionsRow = rowNames.some((w) => t.toLowerCase().includes(w)) || /\b[HR]\d{4}-\d{3}/i.test(t);
-    if (/^[-•*]|^\d+[.)]\s/.test(t) && (mentionsRow || statusWord.test(t))) return false;
-    if (mentionsRow && (statusWord.test(t) || /^\**[^a-z]*\b[HR]\d{4}-\d{3}[^|]{0,60}:?\**:?$/i.test(t) || t.length <= 90)) return false;
-    return true;
-    // "Why these plans" / excluded lists are not repeated by the model either.
-  }).filter((l) => !/^\**\s*(?:why these plans|excluded:)/i.test(l.trim())).filter((l) => noteFitsGrid(l, rendered)).slice(0, 4);
-  if (!notes.length) return rendered;
-  return rendered.includes(FOLLOW_UP_MARKER) ? `${rendered}\n${notes.join('\n')}` : `${rendered}\n\n${FOLLOW_UP_MARKER}\n${notes.join('\n')}`;
+  const kept = selectModelNotes(reply, rendered);
+  if (!kept.length) return rendered;
+  return rendered.includes(FOLLOW_UP_MARKER) ? `${rendered}\n${kept.join('\n')}` : `${rendered}\n\n${FOLLOW_UP_MARKER}\n${kept.join('\n')}`;
 }
 
 function fallbackAnswer(doctors, askText, opts = {}) {
@@ -4451,10 +4557,9 @@ function fallbackAnswerRaw(doctors, askText, opts = {}) {
   if (top.length) {
     lines.push(sel.header);
     lines.push('');
-    lines.push(gridTable(sel.doctors, top));
+    lines.push(gridTable(sel.doctors, top, { askText }));
     lines.push('');
-    const anyCarrier = top.some((p) => (p.inCarrier || []).length);
-    lines.push(R.LEGEND + (anyCarrier ? ` · ${R.IN_STAR_LEGEND}` : ''));
+    lines.push(tableLegend(askText, top, opts.messages));
     const extras = extrasLines(sel);
     if (extras.length) { lines.push(''); extras.forEach((l) => lines.push(l)); }
     const showQl = R.quantityLimitsChoice(askText) === true;
@@ -4466,7 +4571,6 @@ function fallbackAnswerRaw(doctors, askText, opts = {}) {
       lines.push(quietRestrictionMarks(meds));
       lines.push('');
       lines.push(medsLegendFor(meds, { showQl }));
-      if (medsHaveQuantityLimits(drugs, top) && !showQl) lines.push(R.QL_OFFER);
       strengthNotes(drugs, top.map((p) => p.planId)).forEach((l) => lines.push(l));
       if (sel.medsToCheck.drugs.length) {
         lines.push(`Not checked yet on every plan: ${sel.medsToCheck.drugs.map(titleCase).join(', ')} — send the same ask again to finish the lookup.`);
@@ -4511,9 +4615,13 @@ module.exports = {
   stripStrengthSameNote,
   coreAllAnswer,
   CORE_ALL_RE,
+  FIND_ALL_PLANS_RE,
   CORE_ALL_LINE,
   inNetworkSearchOfferText,
   acceptedInNetworkSearchOffer,
+  inNetworkSearchOfferConsumed,
+  tableLegend,
+  doctorLabel,
   FOLLOW_UP_MARKER,
   corePlanIdsFor,
   manualCheckNotes,
@@ -4580,8 +4688,11 @@ module.exports = {
   quietRestrictionMarks,
   namedPlansFromAsk,
   namedPlanColumns,
+  careplusFlag,
   fallbackAnswer,
   doctorLabel,
+  drugLabel,
+  mustKeepCoverageNote,
   displaySpecialty,
   countText,
   cellCountText,

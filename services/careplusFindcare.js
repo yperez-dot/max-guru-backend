@@ -7,8 +7,9 @@
  *
  * A successful empty providersearch is out-of-network for that network.
  * Config / token / search failure is a failed check — never invent OON.
- * When guest fails, the 2027 county PDF index may still mark a listed doctor In
- * (partial list — a PDF miss stays not confirmed, never Out).
+ * When guest fails, the 2027 county PDF index or medicare.gov Plan Compare (by NPI)
+ * may still mark a listed doctor In. Both checked and neither lists the doctor
+ * is ❌ Not in network. If either source was not actually checked, stay ❔.
  */
 
 const {
@@ -269,42 +270,110 @@ function firstMatch(data, npi) {
   return hit ? formatMatch(hit) : null;
 }
 
-function pdfFallback({ firstName, middleName, lastName, zip, year, county, plans }) {
+function cmsId9(id) {
+  const m = String(id || '').toUpperCase().match(/^(H\d{4}-\d{3})/);
+  return m ? m[1] : '';
+}
+
+function planLabelForId(id) {
+  const key = cmsId9(id);
+  const hit = (THEI_CAREPLUS_NETWORKS[0].plans || []).find((p) => cmsIdsMatch(p.cmsId, key));
+  return hit ? formatPlanLabel(hit) : (key ? `CarePlus (${key})` : String(id || 'CarePlus'));
+}
+
+async function pdfAndMedicareGovFallback({
+  npi, firstName, middleName, lastName, zip, year, county, plans, fetchImpl, medicareGovLookup,
+}) {
   const pdf = careplusDirectory.careplusCheck({ firstName, middleName, lastName, zip });
+  const canLive = fetchImpl === fetch;
+  const lookup = typeof medicareGovLookup === 'function'
+    ? medicareGovLookup
+    : (canLive ? require('./formularyLookup').lookupMedicareGovProviderPlans : null);
+  let mgov = { checked: false, listedPlanIds: [], skipped: true };
+  if (typeof lookup === 'function' && npi) {
+    try {
+      mgov = await lookup({ npi, zip, year });
+    } catch (_) {
+      mgov = { checked: false, listedPlanIds: [], blocked: true, reason: 'medicare_gov_blocked' };
+    }
+  }
+  const askedIds = (plans || []).map((p) => cmsId9(p.cmsId || p)).filter(Boolean);
+  const mgovH1019 = (mgov.listedPlanIds || []).map(cmsId9).filter((id) => id.startsWith('H1019'));
+  const mgovForAsk = askedIds.length
+    ? mgovH1019.filter((id) => askedIds.includes(id))
+    : mgovH1019;
+  const base = {
+    checks: [],
+    carrierLabel: CARRIER_LABEL,
+    year: String(year),
+    county,
+    sourceUrl: PUBLIC_FIND_CARE,
+    publicUrl: PUBLIC_FIND_CARE,
+    asOf: (pdf && pdf.asOf) || null,
+    medicareGovPlanIds: mgovForAsk,
+  };
+
   if (pdf && pdf.inNetwork) {
     return {
+      ...base,
       inNetwork: true,
       plans: (plans || []).map(formatPlanLabel),
       outOfNetworkPlans: [],
-      checks: [],
       matches: pdf.matches || [],
       error: null,
-      carrierLabel: CARRIER_LABEL,
-      year: String(year),
-      county,
-      sourceUrl: PUBLIC_FIND_CARE,
-      publicUrl: PUBLIC_FIND_CARE,
       source: 'pdf',
       partialList: true,
       status: 'checked',
     };
   }
-  return {
-    ...emptyResult({
+  if (mgovForAsk.length) {
+    return {
+      ...base,
+      inNetwork: true,
+      plans: mgovForAsk.map(planLabelForId),
+      outOfNetworkPlans: [],
+      matches: [],
+      error: null,
+      source: 'medicare.gov',
+      partialList: true,
+      status: 'checked',
+      planLevelOnly: true,
+    };
+  }
+  if (mgov.blocked) {
+    return {
+      ...base,
+      inNetwork: false,
+      plans: [],
+      outOfNetworkPlans: [],
+      matches: (pdf && pdf.matches) || [],
       error: pdf && pdf.status === 'checked' ? null : 'request_failed',
-      year,
-      county,
-      source: 'pdf',
-    }),
-    status: pdf && pdf.status === 'checked' ? 'checked' : 'failed',
+      source: pdf && pdf.status === 'checked' ? 'pdf' : 'medicare.gov',
+      partialList: true,
+      status: pdf && pdf.status === 'checked' ? 'checked' : 'failed',
+      medicareGovBlocked: true,
+    };
+  }
+  const bothChecked = Boolean(pdf && pdf.status === 'checked' && mgov.checked);
+  return {
+    ...base,
+    inNetwork: false,
+    plans: [],
+    outOfNetworkPlans: [],
     matches: (pdf && pdf.matches) || [],
+    error: pdf && pdf.status === 'checked' ? null : 'request_failed',
+    source: bothChecked ? 'pdf+medicare.gov' : 'pdf',
     partialList: true,
+    status: pdf && pdf.status === 'checked' ? 'checked' : 'failed',
+    bothSourcesMiss: bothChecked,
   };
 }
 
 /**
  * Look up one NPI in CarePlus's public Medicare Find Care guest directory.
- * Successful empty → Out. Guest failure → PDF In if listed, else not confirmed (never guessed Out).
+ * Successful empty → Out. Guest failure → PDF or medicare.gov In if listed.
+ * Both sources checked and neither lists the doctor → Out. If either source
+ * was not actually checked, stay not confirmed.
  */
 async function queryCareplusFindcare(npi, {
   zip = '33176',
@@ -313,14 +382,16 @@ async function queryCareplusFindcare(npi, {
   firstName = '',
   middleName = '',
   lastName = '',
+  medicareGovLookup = null,
 } = {}, fetchImpl = fetch) {
   const geo = geoForZip(zip);
   const network = {
     ...THEI_CAREPLUS_NETWORKS[0],
     plans: plansForNetwork(THEI_CAREPLUS_NETWORKS[0], { county: geo.county, planIds }),
   };
-  const fallback = () => pdfFallback({
-    firstName, middleName, lastName, zip, year, county: geo.county, plans: network.plans,
+  const fallback = () => pdfAndMedicareGovFallback({
+    npi, firstName, middleName, lastName, zip, year, county: geo.county, plans: network.plans,
+    fetchImpl, medicareGovLookup,
   });
 
   if (!npi) return fallback();

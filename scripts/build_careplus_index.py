@@ -8,6 +8,8 @@ searches by name. The directory says "This is a partial list" — a name that is
 "not confirmed", never Out.
 
 Usage (needs poppler's pdftotext):
+  python3 scripts/build_careplus_index.py
+      downloads the three 2027 county PDFs from assets.humana.com and rebuilds the index
   python3 scripts/build_careplus_index.py \
       miamiDade=H1019FLHM01JG27pdf.pdf palmBeach=H1019FLHM01IG27pdf.pdf [broward=H1019FLHM01CG27pdf.pdf]
 
@@ -16,15 +18,26 @@ Re-run when CarePlus republishes (the cover says "updated on MM/DD/YYYY") and co
 """
 import json
 import re
+import ssl
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parent.parent / 'data' / 'careplus-directory-2027.json'
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / 'data' / 'careplus-directory-2027.json'
+CACHE = ROOT / 'data' / 'careplus-pdfs'
 LEADER_RE = re.compile(r'^(?P<name>.{3,80}?)\s*(?:\. ){3,}\.?\s*(?P<pages>\d[\d, ]*)$')
 CRED_RE = re.compile(r'^(MD|DO|DPM|DMD|DDS|OD|DC|PA|PA-C|ARNP|APRN|NP|FNP|CNM|PHD|PSYD|PSY|LCSW|LMHC|LMFT|CSW|PC|PT|OT|ST|RD|AUD|CP|RN|CRNA|MSW|BCBA|DNP|PHARMD|APN|SLP|PLLC|PLC|PL|LLC|INC|PLLP|MPH|MS|MBA|FACC|FACS)$')
 PERSON_CREDS = {'MD', 'DO', 'DPM', 'DMD', 'DDS', 'OD', 'DC', 'ARNP', 'APRN', 'NP', 'FNP', 'CNM', 'PHD', 'PSYD', 'PSY', 'LCSW', 'LMHC', 'LMFT', 'PA-C', 'AUD', 'CRNA', 'DNP', 'PHARMD', 'APN', 'PT', 'OT'}
 ORG_WORDS = {'INC', 'LLC', 'CORP', 'CORPORATION', 'GROUP', 'CENTER', 'CENTERS', 'PHARMACY', 'ASSOCIATES', 'SERVICES', 'CLINIC', 'HOSPITAL', 'HEALTH', 'MEDICAL', 'CARE', 'DENTAL', 'INSTITUTE', 'SPECIALISTS', 'PARTNERS', 'HOME', 'FITNESS', 'OF', 'THE', 'AND', '&'}
+
+PDF_URLS = {
+    'miamiDade': 'https://assets.humana.com/is/content/humana/H1019FLHM01JG27pdf',
+    'broward': 'https://assets.humana.com/is/content/humana/H1019FLHM01CG27pdf',
+    'palmBeach': 'https://assets.humana.com/is/content/humana/H1019FLHM01IG27pdf',
+}
+UA = 'Mozilla/5.0 (compatible; MaxMedicareGuru/1.0; +https://healthexps.com)'
 
 
 def pages_of(pdf):
@@ -33,7 +46,7 @@ def pages_of(pdf):
 
 
 def as_of(pages):
-    m = re.search(r'updated (?:on|as of)\s*(\d{2}/\d{2}/\d{4})', '\n'.join(pages[:3]))
+    m = re.search(r'updated (?:on|as of)\s*(\d{2}/\d{2}/\d{4})', '\n'.join(pages[:3]), re.I)
     return m.group(1) if m else None
 
 
@@ -93,17 +106,63 @@ def parse_index(pages):
     return sorted(people.values(), key=lambda p: (p['last'], p['first']))
 
 
+def _opener():
+    ctx = ssl.create_default_context()
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+
+
+def download_pdf(url, dest):
+    req = urllib.request.Request(url, headers={'User-Agent': UA})
+    with _opener().open(req, timeout=120) as resp:
+        meta = {
+            'url': url,
+            'etag': resp.headers.get('ETag') or None,
+            'lastModified': resp.headers.get('Last-Modified') or None,
+            'contentLength': int(resp.headers.get('Content-Length') or 0) or None,
+        }
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(resp.read())
+        if not meta['contentLength']:
+            meta['contentLength'] = dest.stat().st_size
+        return meta
+
+
+def default_targets():
+    CACHE.mkdir(parents=True, exist_ok=True)
+    out = []
+    metas = {}
+    for key, url in PDF_URLS.items():
+        dest = CACHE / f'{key}.pdf'
+        print(f'downloading {key} from {url}')
+        metas[key] = download_pdf(url, dest)
+        out.append((key, dest))
+    return out, metas
+
+
 def main(args):
+    metas = {}
     if not args:
-        raise SystemExit(__doc__)
+        pairs, metas = default_targets()
+    else:
+        pairs = []
+        for a in args:
+            key, _, path = a.partition('=')
+            pairs.append((key, Path(path)))
     counties = {}
-    for a in args:
-        key, _, path = a.partition('=')
+    for key, path in pairs:
         pages = pages_of(path)
         people = parse_index(pages)
         counties[key] = {'asOf': as_of(pages), 'source': Path(path).name, 'people': people}
         print(f'{key}: {len(people)} people (as of {counties[key]["asOf"]})')
-    OUT.write_text(json.dumps({'carrier': 'CarePlus Health Plans', 'contract': 'H1019', 'partialList': True, 'counties': counties}, separators=(',', ':')))
+    payload = {
+        'carrier': 'CarePlus Health Plans',
+        'contract': 'H1019',
+        'partialList': True,
+        'counties': counties,
+    }
+    if metas:
+        payload['pdfMeta'] = metas
+    OUT.write_text(json.dumps(payload, separators=(',', ':')))
     print('wrote', OUT)
 
 

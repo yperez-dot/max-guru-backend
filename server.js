@@ -10,6 +10,7 @@ const { createRateLimiter } = require('./middleware/rateLimit');
 const { loadKnowledge, getKnowledgeSummary } = require('./knowledge/loader');
 const { COMPARISON_TABLE_RULES, knownMedsNote } = require('./services/comparisonRules');
 const { startSepRefreshScheduler, refreshSepTracker, getStatus: getSepRefreshStatus } = require('./services/sepRefresh');
+const { startDirectoryPdfFreshnessCheck } = require('./services/directoryFreshness');
 const drugLookupRouter = require('./routes/drugLookup');
 const formularyLookupRouter = require('./routes/formularyLookup');
 const providerLookupRouter = require('./routes/providerLookup');
@@ -390,6 +391,7 @@ app.use((err, req, res, next) => {
 // Preload knowledge on startup, then keep SEPs fresh from the live Hub tracker
 loadKnowledge();
 startSepRefreshScheduler();
+startDirectoryPdfFreshnessCheck();
 
 // Answers the previous process finished (or cut off) while draining — polls still find them.
 const handedOff = loadPersistedJobs(CHAT_HANDOFF_FILE);

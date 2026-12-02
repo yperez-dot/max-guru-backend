@@ -38,10 +38,15 @@ const careplusDirectory = require('./careplusDirectory');
 const CAREPLUS_LABEL = 'CarePlus';
 const CAREPLUS_COUNTY = careplusDirectory.COUNTY_LABEL;
 const CAREPLUS_UNAVAILABLE = { status: 'unavailable', inNetwork: false, matches: [], plans: [], outOfNetworkPlans: [], partialList: true, error: 'unavailable' };
-const CAREPLUS_SKIPPED = { status: 'skipped', inNetwork: false, matches: [], plans: [], outOfNetworkPlans: [], partialList: false, error: null, source: 'skipped' };
+const CAREPLUS_SKIPPED = { status: 'skipped', inNetwork: false, matches: [], plans: [], outOfNetworkPlans: [], partialList: true, error: null, source: 'skipped' };
 // HealthSun: name match against the 2027 directory PDF index (no NPIs). Listed → In; not listed →
 // not confirmed, never Out (services/healthsunDirectory.js).
 const healthsunDirectory = require('./healthsunDirectory');
+const {
+  mergePartialPdfWithMedicareGov,
+  mergeCompletePdfWithMedicareGov,
+  skipLiveMedicareGov,
+} = require('./medicareGovDirectory');
 const HEALTHSUN_LABEL = 'HealthSun';
 const HEALTHSUN_COUNTY = healthsunDirectory.COUNTY_LABEL;
 const HEALTHSUN_UNAVAILABLE = { status: 'unavailable', inNetwork: false, matches: [], partialList: true };
@@ -428,7 +433,7 @@ function npiRecordInfo(p) {
 function startNpiChecks(rec, { zip, planYear, guestPlanIds, rank = 0 }) {
   const state = {
     ...rec,
-    // Solis: name match against the 2027 county directory index (local file, instant).
+    // Solis / HealthSun PDF indexes are local and instant. medicare.gov overlays in production only.
     solisResult: solisFor(rec, zip, planYear),
     careplusResult: undefined,
     healthsunResult: healthsunFor(rec, zip, planYear),
@@ -448,7 +453,7 @@ function startNpiChecks(rec, { zip, planYear, guestPlanIds, rank = 0 }) {
   );
   const track = (field, promise, fallback) => promise
     .then((v) => { state[field] = v; }, () => { state[field] = fallback; });
-  const done = Promise.all([
+  const checks = [
     limited('fhir', () => fhirCheck(npi, { isOrg: Boolean(rec.isOrg) }), rank).then(
       (v) => { state.fhirFailed = v.failed; state.fhir = v.hits; state.devotedNetworks = v.devotedNetworks || null; },
       () => { state.fhirFailed = FHIR_CARRIERS.map((c) => c.name); state.fhir = []; },
@@ -459,8 +464,18 @@ function startNpiChecks(rec, { zip, planYear, guestPlanIds, rank = 0 }) {
     track('uhcResult', retried('uhc', () => queryUhcGuest(npi, { zip, year: planYear, planIds: guestPlanIds })), { inNetwork: false, plans: [], outOfNetworkPlans: [], error: 'request_failed', year: String(planYear) }),
     track('humanaResult', retried('humana', () => queryHumanaFindcare(npi, { zip, year: planYear, planIds: guestPlanIds })), { inNetwork: false, plans: [], outOfNetworkPlans: [], error: 'request_failed', year: String(planYear) }),
     track('careplusResult', retried('careplus', () => careplusFor(rec, zip, planYear, guestPlanIds)), CAREPLUS_UNAVAILABLE),
-  ]);
-  return { state, done };
+  ];
+  if (!skipLiveMedicareGov()) {
+    const solisPdf = state.solisResult;
+    const hsPdf = state.healthsunResult;
+    checks.push(track('solisResult', mergeCompletePdfWithMedicareGov({
+      pdf: solisPdf, npi: rec.npi, zip, year: planYear, contractPrefix: 'H0982',
+    }), solisPdf || SOLIS_UNAVAILABLE));
+    checks.push(track('healthsunResult', mergePartialPdfWithMedicareGov({
+      pdf: hsPdf, npi: rec.npi, zip, year: planYear, contractPrefix: 'H5431',
+    }), hsPdf || HEALTHSUN_UNAVAILABLE));
+  }
+  return { state, done: Promise.all(checks) };
 }
 
 const TIMED_OUT = { inNetwork: false, plans: [], outOfNetworkPlans: [], error: 'timeout' };
@@ -498,16 +513,24 @@ function summarizeNpi(state, planYear) {
   const uhcResult = pick('uhcResult', 'UHC guest Find a Doctor');
   const humanaResult = pick('humanaResult', 'Humana Find Care');
   const careplusResult = pick('careplusResult', 'CarePlus Find Care');
+  const solisResult = state.solisResult || SOLIS_UNAVAILABLE;
+  const healthsunResult = state.healthsunResult || HEALTHSUN_UNAVAILABLE;
 
   if (doctorsResult.inNetwork && !inNetworkFor.includes(DOCTORS_PLAN_LABEL)) inNetworkFor.push(DOCTORS_PLAN_LABEL);
-  const solisResult = state.solisResult || SOLIS_UNAVAILABLE;
-  if (solisResult.inNetwork && !inNetworkFor.includes(SOLIS_LABEL)) inNetworkFor.push(SOLIS_LABEL);
+  if (solisResult.inNetwork) {
+    if (solisResult.planLevelOnly) {
+      for (const plan of solisResult.plans || []) if (!inNetworkFor.includes(plan)) inNetworkFor.push(plan);
+    } else if (!inNetworkFor.includes(SOLIS_LABEL)) inNetworkFor.push(SOLIS_LABEL);
+  }
   if (!careplusResult.error && careplusResult.inNetwork) {
     for (const plan of careplusResult.plans || []) if (!inNetworkFor.includes(plan)) inNetworkFor.push(plan);
-    if (!inNetworkFor.includes(CAREPLUS_LABEL)) inNetworkFor.push(CAREPLUS_LABEL);
+    if (!careplusResult.planLevelOnly && !inNetworkFor.includes(CAREPLUS_LABEL)) inNetworkFor.push(CAREPLUS_LABEL);
   }
-  const healthsunResult = state.healthsunResult || HEALTHSUN_UNAVAILABLE;
-  if (healthsunResult.inNetwork && !inNetworkFor.includes(HEALTHSUN_LABEL)) inNetworkFor.push(HEALTHSUN_LABEL);
+  if (healthsunResult.inNetwork) {
+    if (healthsunResult.planLevelOnly) {
+      for (const plan of healthsunResult.plans || []) if (!inNetworkFor.includes(plan)) inNetworkFor.push(plan);
+    } else if (!inNetworkFor.includes(HEALTHSUN_LABEL)) inNetworkFor.push(HEALTHSUN_LABEL);
+  }
   for (const [res, fallbackLabel] of [[aetnaResult, AETNA_PLAN_LABEL], [simplyResult, SIMPLY_PLAN_LABEL]]) {
     if (!res.error && res.inNetwork) {
       for (const plan of res.plans || []) if (!inNetworkFor.includes(plan)) inNetworkFor.push(plan);
@@ -618,8 +641,14 @@ function formatDoctorText({ doctorName, zip, planYear, providerResults, sunfire,
       } else {
         out += `CarePlus directory: not listed for this plan — not in network.\n`;
       }
+    } else if (cr && cr.source === 'medicare.gov' && cr.inNetwork) {
+      out += `CarePlus: listed on medicare.gov${(cr.plans || []).length ? ` — ${(cr.plans || []).join('; ')}` : ''}.\n`;
     } else if (cr && cr.inNetwork) {
       out += `CarePlus 2027 directory: LISTED as ${(cr.matches || []).map((m) => `${m.name} (${CAREPLUS_COUNTY[m.county] || m.county} PDF p. ${(m.pages || []).join(', ')})`).join('; ')} — name match (the PDF has no NPIs).\n`;
+    } else if (cr && cr.medicareGovBlocked) {
+      out += `CarePlus 2027 directory (${CAREPLUS_COUNTY[cr.county] || cr.county || 'county'}, updated ${cr.asOf || 'Sep 2026'}): not listed. medicare.gov blocked, retry in a few min.\n`;
+    } else if (cr && cr.bothSourcesMiss) {
+      out += `CarePlus: not in carrier directory or medicare.gov — Not in network.\n`;
     } else if (cr && cr.status === 'checked' && cr.partialList) {
       out += `CarePlus 2027 directory (${CAREPLUS_COUNTY[cr.county] || cr.county || 'county'}, updated ${cr.asOf || 'Sep 2026'}): not listed — but the PDF is a PARTIAL list, so this is NOT Out. Confirm at CarePlusHealthPlans.com/FindCare.\n`;
     } else if (cr && cr.status === 'skipped') {
@@ -633,6 +662,12 @@ function formatDoctorText({ doctorName, zip, planYear, providerResults, sunfire,
     const hr = pr.healthsunResult;
     if (hr && hr.inNetwork) {
       out += `HealthSun 2027 directory: LISTED as ${hr.matches.map((m) => `${m.name} (${HEALTHSUN_COUNTY[m.county] || m.county} PDF p. ${m.pages.join(', ')})`).join('; ')} — name match (the PDF has no NPIs).\n`;
+    } else if (hr && hr.source === 'medicare.gov' && hr.inNetwork) {
+      out += `HealthSun: listed on medicare.gov${(hr.plans || []).length ? ` — ${(hr.plans || []).join('; ')}` : ''}.\n`;
+    } else if (hr && hr.bothSourcesMiss) {
+      out += `HealthSun: not in carrier directory or medicare.gov — Not in network.\n`;
+    } else if (hr && hr.medicareGovBlocked) {
+      out += `HealthSun 2027 directory (${HEALTHSUN_COUNTY[hr.county] || hr.county}, current as of ${hr.asOf || 'Sep 2026'}): not listed. medicare.gov blocked, retry in a few min.\n`;
     } else if (hr && hr.status === 'checked') {
       out += `HealthSun 2027 directory (${HEALTHSUN_COUNTY[hr.county] || hr.county}, current as of ${hr.asOf || 'Sep 2026'}): not listed by name — NOT Out (a name match can miss a listing). Confirm at healthsun.com/provider-directory.\n`;
     }
@@ -705,6 +740,11 @@ function structuredFor(doctorName, providerResults, { status, sunfireLabels = []
             directoryStatus: firstProvider.healthsunResult.status,
             directoryMatches: firstProvider.healthsunResult.matches || [],
             partialList: true,
+            source: firstProvider.healthsunResult.source || 'pdf',
+            plans: firstProvider.healthsunResult.plans || [],
+            bothSourcesMiss: Boolean(firstProvider.healthsunResult.bothSourcesMiss),
+            medicareGovBlocked: Boolean(firstProvider.healthsunResult.medicareGovBlocked),
+            planLevelOnly: Boolean(firstProvider.healthsunResult.planLevelOnly),
           }
           : {}),
         // Devoted: plan-level In/Out by network (C-SNP plans have their own network).
@@ -714,9 +754,14 @@ function structuredFor(doctorName, providerResults, { status, sunfireLabels = []
       })),
       {
         carrier: SOLIS_LABEL,
-        inNetwork: firstProvider.inNetworkFor.includes(SOLIS_LABEL),
+        inNetwork: firstProvider.inNetworkFor.includes(SOLIS_LABEL)
+          || Boolean(firstProvider.solisResult && firstProvider.solisResult.inNetwork),
         status: firstProvider.solisResult && (firstProvider.solisResult.status === 'checked' || firstProvider.solisResult.inNetwork) ? 'checked' : 'failed',
         directoryMatches: (firstProvider.solisResult && firstProvider.solisResult.matches) || [],
+        source: (firstProvider.solisResult && firstProvider.solisResult.source) || '',
+        plans: (firstProvider.solisResult && firstProvider.solisResult.plans) || [],
+        bothSourcesMiss: Boolean(firstProvider.solisResult && firstProvider.solisResult.bothSourcesMiss),
+        planLevelOnly: Boolean(firstProvider.solisResult && firstProvider.solisResult.planLevelOnly),
       },
       {
         carrier: CAREPLUS_LABEL,
@@ -729,6 +774,9 @@ function structuredFor(doctorName, providerResults, { status, sunfireLabels = []
         plans: (firstProvider.careplusResult && firstProvider.careplusResult.plans) || [],
         outOfNetworkPlans: (firstProvider.careplusResult && firstProvider.careplusResult.outOfNetworkPlans) || [],
         directoryMatches: (firstProvider.careplusResult && firstProvider.careplusResult.matches) || [],
+        bothSourcesMiss: Boolean(firstProvider.careplusResult && firstProvider.careplusResult.bothSourcesMiss),
+        medicareGovBlocked: Boolean(firstProvider.careplusResult && firstProvider.careplusResult.medicareGovBlocked),
+        planLevelOnly: Boolean(firstProvider.careplusResult && firstProvider.careplusResult.planLevelOnly),
       },
       { carrier: DOCTORS_PLAN_LABEL, inNetwork: firstProvider.inNetworkFor.includes(DOCTORS_PLAN_LABEL), status: (firstProvider.lookupErrors || []).includes('Doctors HealthCare Plans') ? 'failed' : 'checked' },
       {
@@ -1077,7 +1125,8 @@ async function lookupProviderNetwork(toolInput = {}, context = {}) {
     && require('./comparisonRules').carriersRequested(latestText).length > 0;
   // "Search all Dade Core plans for Dr X": one doctor, every core plan in the county — the server list, not a single-doctor dump.
   const Nscope = require('./doctorPlanNarrow');
-  const coreAllAsk = Nscope.CORE_ALL_RE.test(latestText) || Nscope.acceptedInNetworkSearchOffer(context.messages || []);
+  const coreAllAsk = Nscope.CORE_ALL_RE.test(latestText) || Nscope.FIND_ALL_PLANS_RE.test(latestText)
+    || Nscope.acceptedInNetworkSearchOffer(context.messages || []);
   const tableMode = !carrierOnlyFollowup && (coreAllAsk || doctors.length > 1 || /\b[HR]\d{4}-\d{3}/i.test(latestText) || Boolean(toolInput.planId) || (Array.isArray(toolInput.planIds) && toolInput.planIds.length > 0));
   // A loaded workup with saved meds + ONE doctor she just named (Paula Harris, 2026-10-08): still the full comparison —
   // the meds are priced here, so Max never asks for meds she already has.
@@ -1148,7 +1197,8 @@ async function lookupProviderNetwork(toolInput = {}, context = {}) {
     // A same-network twin ("Also checked: H4140-023 = same doctor results as H4140-022") gets its own drug
     // prices too: the export lists it as a column, and its meds read "Unverified" when only the lead plan was priced
     // (Candy Winfrey, 2026-10-13). Doctors are shared; tiers can differ between plan benefit packages.
-    const planIds = [...new Set([...chosen.columns.map((c) => c.planId), ...(chosen.sameNetwork || []).map((x) => x.plan.planId)])];
+    const twinIds = chosen.named ? [] : (chosen.sameNetwork || []).map((x) => x.plan.planId);
+    const planIds = [...new Set([...chosen.columns.map((c) => c.planId), ...twinIds])];
     if (planIds.length) {
       const { lookupFormularyCached } = require('./compareJobs'); // lazy: compareJobs requires this file
       const year = Number(common.year) || Number(UHC_PLAN_YEAR) || 2027;

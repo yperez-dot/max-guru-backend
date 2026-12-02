@@ -7,6 +7,8 @@ and no NPIs in the PDFs. Each county PDF ends with an alphabetical index:
 data/solis-directory-2027.json, which services/solisDirectory.js searches.
 
 Usage (needs poppler's pdftotext):
+  python3 scripts/build_solis_index.py
+      downloads the three 2027 county PDFs and rebuilds the index
   python3 scripts/build_solis_index.py \
       miamiDade=ProvDirecMD_All_Next.pdf \
       browardPalmBeach=ProvDirecBDPB_All_Next.pdf \
@@ -17,11 +19,21 @@ Re-run monthly (the PDF says "current as of …") and commit the JSON.
 """
 import json
 import re
+import ssl
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parent.parent / 'data' / 'solis-directory-2027.json'
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / 'data' / 'solis-directory-2027.json'
+CACHE = ROOT / 'data' / 'directory-pdfs'
+UA = 'Mozilla/5.0 (compatible; MaxMedicareGuru/1.0; +https://healthexps.com)'
+PDF_URLS = {
+    'miamiDade': 'https://soliscdrapi.azurewebsites.net/doc/ProvDirecMD_All_Next',
+    'browardPalmBeach': 'https://soliscdrapi.azurewebsites.net/doc/ProvDirecBDPB_All_Next',
+    'centralFl': 'https://soliscdrapi.azurewebsites.net/doc/ProvDirecCFL_All_Next',
+}
 INDEX_MARK = 'Solis Health Plans - Index'
 ENTRY_RE = re.compile(r'^(?P<name>.+?)\s*(?:\.{2,}\s*)?(?P<pages>\d{1,3}(?:\s*,\s*\d{1,3})*)$')
 # Credentials/licence tails as printed in the directory.
@@ -79,16 +91,46 @@ def parse_index(text):
     return sorted(people.values(), key=lambda p: (p['last'], p['first']))
 
 
+def download_pdf(url, dest):
+    req = urllib.request.Request(url, headers={'User-Agent': UA})
+    ctx = ssl.create_default_context()
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+    with opener.open(req, timeout=180) as resp:
+        meta = {
+            'url': url,
+            'etag': resp.headers.get('ETag') or None,
+            'lastModified': resp.headers.get('Last-Modified') or None,
+            'contentLength': int(resp.headers.get('Content-Length') or 0) or None,
+        }
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(resp.read())
+        if not meta['contentLength']:
+            meta['contentLength'] = dest.stat().st_size
+        return meta
+
+
 def main(args):
     data = {'year': 2027, 'source': 'Solis Health Plans county provider directory PDFs (alphabetical index)', 'counties': {}}
     if OUT.exists():
         data = json.loads(OUT.read_text())
-    for arg in args:
-        key, path = arg.split('=', 1)
+    metas = dict(data.get('pdfMeta') or {})
+    if not args:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        pairs = []
+        for key, url in PDF_URLS.items():
+            dest = CACHE / f'solis-{key}.pdf'
+            print(f'downloading {key} from {url}')
+            metas[key] = download_pdf(url, dest)
+            pairs.append((key, dest))
+    else:
+        pairs = [tuple(a.split('=', 1)) for a in args]
+    for key, path in pairs:
         text = pdf_text(path)
         people = parse_index(text)
         data['counties'][key] = {'asOf': as_of(text), 'file': Path(path).name, 'people': people}
         print(f'{key}: {len(people)} people, current as of {as_of(text)}')
+    if metas:
+        data['pdfMeta'] = metas
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(data, separators=(',', ':')))
     print(f'wrote {OUT} ({OUT.stat().st_size // 1024} KB)')

@@ -1,15 +1,18 @@
 /**
  * CarePlus Health Plans (H1019) 2027 provider directory — name index.
  *
- * Sunfire does not reliably return CarePlus networks (and an empty Sunfire answer is never an Out),
- * and CarePlus has no public search Max can call. The 2027 county PDFs (assets.humana.com
- * H1019FLHM01{JG,CG,IG}27pdf) end with an alphabetical index; scripts/build_careplus_index.py turns
- * it into data/careplus-directory-2027.json. No NPIs → match by name (same rules as Solis).
+ * Sunfire does not reliably return CarePlus networks (and an empty Sunfire answer is never an Out).
+ * The 2027 county PDFs (assets.humana.com H1019FLHM01{JG,CG,IG}27pdf) end with an alphabetical
+ * index; scripts/build_careplus_index.py turns it into data/careplus-directory-2027.json.
+ * No NPIs → match by name (same rules as Solis). Guest Find Care is the live check; this PDF
+ * index plus medicare.gov Plan Compare (by NPI) are the fallbacks when guest fails.
  *
  * The PDF says "This is a partial list". So:
  *   - LISTED  → In (every CarePlus plan in that county shares the one directory).
- *   - not listed → "checked, not confirmed" — NEVER Out.
- *   - county with no index (Broward until its PDF is added; anywhere else) → unavailable (❔ unchecked).
+ *   - not listed → "checked, not confirmed" unless medicare.gov was also checked
+ *     and also missed — then ❌ Not in network. If either source was not actually
+ *     checked (blocked, no county index, no NPI), stay ❔.
+ *   - county with no index → unavailable (❔ unchecked).
  */
 
 const { fipsForZip, samePerson } = require('./solisDirectory');
@@ -59,4 +62,36 @@ function careplusCheck({ firstName, middleName, lastName, zip } = {}) {
   return { status: 'checked', inNetwork: matches.length > 0, matches, county: key, asOf: county.asOf || null, partialList: true };
 }
 
-module.exports = { careplusCheck, countyKeyForZip, COUNTY_LABEL };
+const { CAREPLUS_PDF_URLS, checkDirectoryPdfFreshness, startDirectoryPdfFreshnessCheck } = require('./directoryFreshness');
+
+function careplusIndexAsOfLabel() {
+  const idx = loadIndex();
+  const dates = Object.values(idx.counties || {}).map((c) => c.asOf).filter(Boolean);
+  if (!dates.length) return '';
+  const uniq = [...new Set(dates)];
+  const toKey = (s) => {
+    const m = String(s).match(/(\d{2})\/(\d{2})\/(\d{4})/);
+    return m ? `${m[3]}${m[1]}${m[2]}` : s;
+  };
+  uniq.sort((a, b) => toKey(b).localeCompare(toKey(a)));
+  return uniq[0];
+}
+
+async function checkCareplusPdfFreshness(opts = {}) {
+  const { changes } = await checkDirectoryPdfFreshness({ ...opts, carrier: 'careplus' });
+  return changes;
+}
+
+function startCareplusPdfFreshnessCheck() {
+  startDirectoryPdfFreshnessCheck();
+}
+
+module.exports = {
+  careplusCheck,
+  countyKeyForZip,
+  COUNTY_LABEL,
+  CAREPLUS_PDF_URLS,
+  careplusIndexAsOfLabel,
+  checkCareplusPdfFreshness,
+  startCareplusPdfFreshnessCheck,
+};

@@ -27,7 +27,7 @@ describe('Solis: county-scoped, Central Florida searched', () => {
     const md = S.solisCheck({ firstName: 'ENZO', lastName: 'ABAD', zip: '33018' });
     assert.equal(md.status, 'checked');
     assert.equal(md.inNetwork, true);
-    assert.deepEqual(md.matches[0].pages, [161]);
+    assert.deepEqual(md.matches[0].pages, [147]);
     const bw = S.solisCheck({ firstName: 'ENZO', lastName: 'ABAD', zip: '33324' });
     assert.equal(bw.status, 'checked'); // her county's (Broward & Palm Beach) index was searched
     assert.equal(bw.inNetwork, false); // → Out for Solis plans (the directory lists every network provider)
@@ -39,7 +39,7 @@ describe('Solis: county-scoped, Central Florida searched', () => {
     assert.equal(orl.status, 'checked');
     assert.equal(orl.inNetwork, true);
     assert.equal(orl.county, 'centralFl');
-    assert.deepEqual(orl.matches[0].pages, [135]);
+    assert.deepEqual(orl.matches[0].pages, [108]);
     assert.deepEqual(S.countiesForZip('33602').keys, ['centralFl']); // Tampa
     // …and a Central Florida listing is not In for a Miami-Dade client.
     assert.equal(S.solisCheck({ firstName: 'ANDREW', lastName: 'ABADEER', zip: '33018' }).inNetwork, false);

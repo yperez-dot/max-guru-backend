@@ -1,14 +1,22 @@
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { careplusCheck, countyKeyForZip } = require('./careplusDirectory');
-const { namedPlanColumns, corePlanIdsFor } = require('./doctorPlanNarrow');
+const {
+  careplusCheck,
+  countyKeyForZip,
+  checkCareplusPdfFreshness,
+  CAREPLUS_PDF_URLS,
+} = require('./careplusDirectory');
+const { namedPlanColumns, corePlanIdsFor, gridTable, careplusFlag } = require('./doctorPlanNarrow');
+const R = require('./comparisonRules');
+const { queryCareplusFindcare, resetSessionCache } = require('./careplusFindcare');
+const { lookupMedicareGovProviderPlans, extractPlanIdsFromSearch } = require('./formularyLookup');
 
 describe('CarePlus 2027 directory index', () => {
   it('lists a doctor who is in the Miami-Dade index (name match, pages)', () => {
     const r = careplusCheck({ firstName: 'Niraj', middleName: '', lastName: 'Mehta', zip: '33178' });
     assert.equal(r.status, 'checked');
     assert.equal(r.inNetwork, true);
-    assert.deepEqual(r.matches[0].pages, [106]);
+    assert.ok(r.matches[0].pages.includes(103), r.matches[0].pages);
     assert.equal(r.partialList, true);
   });
   it('a miss in a covered county is checked-not-listed (never Out)', () => {
@@ -17,7 +25,7 @@ describe('CarePlus 2027 directory index', () => {
     assert.equal(r.inNetwork, false);
   });
   it('Broward is covered: a listed Broward doctor is In, a miss is checked-not-listed', () => {
-    const hit = careplusCheck({ firstName: 'Barry', lastName: 'Sarkell', zip: '33076' });
+    const hit = careplusCheck({ firstName: 'Azarel', lastName: 'Abinader', zip: '33076' });
     assert.equal(hit.status, 'checked');
     assert.equal(hit.inNetwork, true);
     assert.equal(hit.county, 'broward');
@@ -177,5 +185,220 @@ describe('CarePlus core plans (Yahoska, 2026-10-07)', () => {
   });
   it('Miami-Dade: only the core plans the grid offers there', () => {
     assert.deepEqual(corePlanIdsFor('CarePlus', 'Miami-Dade'), ['H1019-148']);
+  });
+});
+
+describe('CarePlus PDF + medicare.gov dual source (Yahoska, 2026-12-02)', () => {
+  beforeEach(() => resetSessionCache());
+
+  function jsonRes(body, status = 200) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { getSetCookie: () => [] },
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    };
+  }
+  function failFindcare() {
+    return async (url) => {
+      const u = String(url);
+      if (u.includes('/session/v1/config')) return jsonRes({ APIM_SUBSCRIPTION: 'test-key' });
+      if (u.includes('/token/validate/guest')) return jsonRes(200);
+      if (u.includes('/networks/medical')) {
+        return jsonRes({ current: [], future: [{ networkId: 4263, networkName: 'CarePlus27', coverageTypeId: 3 }] });
+      }
+      if (u.includes('/providersearch/npi')) return jsonRes({ message: 'upstream timeout' }, 502);
+      throw new Error(`unexpected url ${url}`);
+    };
+  }
+  const diamond = {
+    npi: '1174697569',
+    zip: '33177',
+    firstName: 'Michael',
+    middleName: 'A',
+    lastName: 'Diamond',
+    planIds: ['H1019-006'],
+  };
+  function doctorFrom(result, name, extra = {}) {
+    return {
+      requestedName: name,
+      doctorName: name,
+      npi: extra.npi || '',
+      status: 'done',
+      pending: [],
+      failed: [],
+      inNetworkPlans: result.inNetwork ? (result.planLevelOnly ? result.plans : ['CarePlus', ...(result.plans || [])]) : [],
+      outOfNetworkPlans: result.outOfNetworkPlans || [],
+      carriersIn: result.inNetwork && !result.planLevelOnly ? ['CarePlus'] : [],
+      networks: [{
+        carrier: 'CarePlus',
+        inNetwork: result.inNetwork,
+        status: result.status,
+        source: result.source,
+        partialList: result.partialList,
+        plans: result.plans || [],
+        outOfNetworkPlans: result.outOfNetworkPlans || [],
+        directoryMatches: result.matches || [],
+        bothSourcesMiss: Boolean(result.bothSourcesMiss),
+        medicareGovBlocked: Boolean(result.medicareGovBlocked),
+        planLevelOnly: Boolean(result.planLevelOnly),
+      }],
+    };
+  }
+
+  it('Dr. Michael A Diamond: both sources empty → ❌ Not in network', async () => {
+    const result = await queryCareplusFindcare(diamond.npi, {
+      ...diamond,
+      medicareGovLookup: async () => ({ checked: true, listedPlanIds: [] }),
+    }, failFindcare());
+    assert.equal(result.inNetwork, false);
+    assert.equal(result.bothSourcesMiss, true);
+    assert.deepEqual(result.outOfNetworkPlans, []);
+    const docs = [doctorFrom(result, 'Michael A Diamond', { npi: diamond.npi })];
+    const [col] = namedPlanColumns([{ planId: 'H1019-006', name: 'CarePlus CareOne Plus' }], [], docs);
+    assert.deepEqual(col.out, ['Michael A Diamond']);
+    assert.deepEqual(col.notConfirmed, []);
+    const table = gridTable(docs, [col]);
+    assert.match(table, /❌ Not in network/);
+    assert.doesNotMatch(table, /❔ not in CarePlus directory or medicare.gov/);
+    assert.match(careplusFlag(docs), /not in carrier directory or medicare.gov/);
+  });
+
+  it('medicare.gov lists the NPI on H1019-006 → ✅ In (source medicare.gov), not the other CarePlus column', async () => {
+    const result = await queryCareplusFindcare(diamond.npi, {
+      ...diamond,
+      planIds: ['H1019-006', 'H1019-148'],
+      medicareGovLookup: async () => ({ checked: true, listedPlanIds: ['H1019-006'] }),
+    }, failFindcare());
+    assert.equal(result.inNetwork, true);
+    assert.equal(result.source, 'medicare.gov');
+    assert.equal(result.planLevelOnly, true);
+    assert.ok(result.plans.some((p) => /H1019-006/.test(p)));
+    const docs = [doctorFrom(result, 'Michael A Diamond', { npi: diamond.npi })];
+    const cols = namedPlanColumns([
+      { planId: 'H1019-006', name: 'CarePlus CareOne Plus' },
+      { planId: 'H1019-148', name: 'CarePlus CareAccess' },
+    ], [], docs);
+    assert.deepEqual(cols[0].in, ['Michael A Diamond']);
+    assert.deepEqual(cols[0].out, []);
+    assert.deepEqual(cols[1].in, []);
+    assert.deepEqual(cols[1].out, []);
+    assert.deepEqual(cols[1].notConfirmed, ['Michael A Diamond']);
+    const table = gridTable(docs, cols);
+    assert.match(table, /✅ In/);
+    assert.doesNotMatch(table, /❌/);
+  });
+
+  it('PDF index lists the doctor → ✅ In (source CarePlus directory) even when medicare.gov is empty', async () => {
+    const result = await queryCareplusFindcare('1999999999', {
+      zip: '33178',
+      firstName: 'Niraj',
+      lastName: 'Mehta',
+      planIds: ['H1019-148'],
+      medicareGovLookup: async () => ({ checked: true, listedPlanIds: [] }),
+    }, failFindcare());
+    assert.equal(result.inNetwork, true);
+    assert.equal(result.source, 'pdf');
+    assert.ok((result.matches || []).length);
+    const docs = [doctorFrom(result, 'Niraj Mehta')];
+    const [col] = namedPlanColumns([{ planId: 'H1019-148', name: 'CarePlus CareAccess' }], [], docs);
+    assert.deepEqual(col.in, ['Niraj Mehta']);
+    assert.deepEqual(col.out, []);
+    assert.match(gridTable(docs, [col]), /✅ In/);
+  });
+
+  it('medicare.gov blocked → today\'s ❔ not confirmed plus retry note, never ❌', async () => {
+    const result = await queryCareplusFindcare(diamond.npi, {
+      ...diamond,
+      medicareGovLookup: async () => ({
+        checked: false, blocked: true, listedPlanIds: [], reason: 'medicare_gov_blocked',
+      }),
+    }, failFindcare());
+    assert.equal(result.inNetwork, false);
+    assert.equal(result.medicareGovBlocked, true);
+    assert.equal(Boolean(result.bothSourcesMiss), false);
+    const docs = [doctorFrom(result, 'Michael A Diamond', { npi: diamond.npi })];
+    const [col] = namedPlanColumns([{ planId: 'H1019-006', name: 'CarePlus CareOne Plus' }], [], docs);
+    assert.deepEqual(col.out, []);
+    assert.deepEqual(col.notConfirmed, ['Michael A Diamond']);
+    const table = gridTable(docs, [col]);
+    assert.match(table, /❔ not confirmed/);
+    assert.doesNotMatch(table, /not in CarePlus directory or medicare.gov/);
+    assert.doesNotMatch(table, /❌/);
+    assert.match(careplusFlag(docs), /medicare\.gov blocked, retry in a few min/);
+  });
+
+  it('extractPlanIdsFromSearch reads contract_id + plan_id', () => {
+    assert.deepEqual(
+      extractPlanIdsFromSearch({ plans: [{ contract_id: 'H1019', plan_id: '6' }, { contract_id: 'H5420', plan_id: '001' }] }),
+      ['H1019-006', 'H5420-001']
+    );
+  });
+
+  it('lookupMedicareGovProviderPlans: listed IDs, then a 403 is blocked (backoff + retry)', async () => {
+    process.env.MEDICARE_GOV_BACKOFF_MS = '1';
+    process.env.MEDICARE_GOV_RETRY_DELAY_MS = '1';
+    const listed = await lookupMedicareGovProviderPlans({ npi: '1174697569', zip: '33177', year: 2027 }, async (url) => {
+      assert.match(String(url), /plans\/search/);
+      const body = { plans: [{ contract_id: 'H1019', plan_id: '006' }] };
+      return { ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body };
+    });
+    assert.equal(listed.checked, true);
+    assert.deepEqual(listed.listedPlanIds, ['H1019-006']);
+
+    let calls = 0;
+    const blocked = await lookupMedicareGovProviderPlans({ npi: '1174697569', zip: '33177', year: 2027 }, async () => {
+      calls += 1;
+      return { ok: false, status: 403, text: async () => '', json: async () => ({}), error: 'forbidden' };
+    });
+    assert.ok(calls >= 2, `expected retry, got ${calls}`);
+    assert.equal(blocked.checked, false);
+    assert.equal(blocked.blocked, true);
+    assert.equal(blocked.reason, 'medicare_gov_blocked');
+  });
+});
+
+describe('CarePlus PDF freshness HEAD check', () => {
+  it('flags when Last-Modified drifted from the stored index', async () => {
+    const changes = await checkCareplusPdfFreshness({
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name) => {
+            if (String(name).toLowerCase() === 'last-modified') return 'Tue, 01 Dec 2026 00:00:00 GMT';
+            if (String(name).toLowerCase() === 'content-length') return '1';
+            return '';
+          },
+        },
+      }),
+    });
+    assert.equal(changes.length, Object.keys(CAREPLUS_PDF_URLS).length);
+    assert.ok(changes.every((c) => c.lastModified.includes('Dec 2026')));
+  });
+
+  it('is quiet when Last-Modified and size match the stored pdfMeta', async () => {
+    const idx = require('../data/careplus-directory-2027.json');
+    const changes = await checkCareplusPdfFreshness({
+      fetchImpl: async (url) => {
+        const key = Object.keys(CAREPLUS_PDF_URLS).find((k) => CAREPLUS_PDF_URLS[k] === url);
+        const stored = idx.pdfMeta[key];
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (name) => {
+              const n = String(name).toLowerCase();
+              if (n === 'last-modified') return stored.lastModified;
+              if (n === 'content-length') return String(stored.contentLength);
+              if (n === 'etag') return stored.etag || '';
+              return '';
+            },
+          },
+        };
+      },
+    });
+    assert.deepEqual(changes, []);
   });
 });

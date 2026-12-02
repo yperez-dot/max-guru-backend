@@ -43,10 +43,14 @@ function planNetworkStatus(ev = {}) {
     sharedNetworkTwinIn = false,
     partialDirectory = false,
     orgCompleteMiss = false,
+    bothSourcesMiss = false,
   } = ev;
   if (checkFailed || checkPending) return STATUS.UNCHECKED;
   if (locationOon || planListedOut) return STATUS.OUT;
   if (planListedIn || sharedNetworkTwinIn) return STATUS.IN;
+  // Carrier PDF + medicare.gov both ran and neither listed the doctor → Out
+  // (Yahoska 2026-12-02). If either source was not actually checked, stay ❔.
+  if (bothSourcesMiss && directoryFinished) return STATUS.OUT;
   if (orgCompleteMiss && directoryFinished) return STATUS.OUT;
   if (directoryFinished && !carrierHit && !partialDirectory) return STATUS.OUT;
   if (carrierHit || partialDirectory || (directoryFinished && !planListedIn)) return STATUS.NOT_CONFIRMED;

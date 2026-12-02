@@ -43,11 +43,11 @@ describe('solisDirectory zip → county PDF', () => {
 
 describe('Solis 2027 directory index (name match)', () => {
   const { solisCheck } = require('./solisDirectory');
-  it('Krajewski is listed in Miami-Dade (p. 93)', () => {
+  it('Krajewski is listed in Miami-Dade (p. 84–85)', () => {
     const r = solisCheck({ firstName: 'EDUARDO', lastName: 'KRAJEWSKI', zip: '33172' });
     assert.equal(r.status, 'checked');
     assert.equal(r.inNetwork, true);
-    assert.deepEqual(r.matches[0].pages, [93]);
+    assert.deepEqual(r.matches[0].pages, [84, 85]);
   });
   it('Morytko, Cedeno, Del Conde Pozzi, Yavagal are not listed in Miami-Dade → checked miss', () => {
     for (const [f, l] of [['JOHN', 'MORYTKO'], ['JUAN', 'CEDENO'], ['IAN', 'DEL CONDE POZZI'], ['DILEEP', 'YAVAGAL']]) {
@@ -57,7 +57,7 @@ describe('Solis 2027 directory index (name match)', () => {
     }
   });
   it('compound / hyphenated surnames and middle names match; a different first name does not', () => {
-    assert.equal(solisCheck({ firstName: 'MAYTE', lastName: 'RUIZ-SANTIAGO', zip: '33172' }).inNetwork, true);
+    assert.equal(solisCheck({ firstName: 'JUAN', lastName: 'ACEVEDO-CRESPO', zip: '33172' }).inNetwork, true);
     assert.equal(solisCheck({ firstName: 'ANDREA', middleName: 'MELO', lastName: 'SOSA', zip: '33172' }).inNetwork, true);
     assert.equal(solisCheck({ firstName: 'CARLOS', lastName: 'SOSA', zip: '33172' }).inNetwork, false);
   });

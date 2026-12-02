@@ -75,7 +75,7 @@ describe('1. medication list connectors', () => {
       `${PASTE}\nNamed plan set: CarePlus CareOne Plus (H1019-001); Doctors DrSelect-SFL (H4140-023).`,
       { drugs }
     );
-    assert.match(out, /gabepentin → gabapentin \(auto-corrected, verify\)/);
+    assert.match(out, /gabapentin \(from 'gabepentin'\)/);
     assert.doesNotMatch(out, /Did you mean gabapentin/);
     assert.doesNotMatch(out, /and gabepentin/);
   });

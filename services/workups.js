@@ -237,8 +237,8 @@ function normalizeWorkupInput(input) {
 
 function slimEligibility(src) {
   if (!src || typeof src !== 'object') return null;
-  const medicaid = ['none', 'full', 'msp'].includes(src.medicaid) ? src.medicaid : '';
-  const csnp = ['none', 'confirmed'].includes(src.csnp) ? src.csnp : '';
+  const medicaid = ['none', 'full', 'msp', 'unsure'].includes(src.medicaid) ? src.medicaid : '';
+  const csnp = ['none', 'confirmed', 'unsure'].includes(src.csnp) ? src.csnp : '';
   const levels = Array.isArray(src.levels) ? src.levels.map((l) => clip(l, 12)).filter(Boolean).slice(0, 6) : [];
   const conditions = Array.isArray(src.conditions) ? src.conditions.map((c) => clip(c, 40)).filter(Boolean).slice(0, 6) : [];
   const mustKeep = clip(src.mustKeep || src.mustKeepDoctors || '', 200);
@@ -854,7 +854,8 @@ class WorkupStore {
     medications = dropRemovedMeds(medications, body.latestQuery || '');
     medications = applyMedNameFixes(medications, body.latestQuery || '');
     // Exact IDs she typed (current + named) lock the set: leftover / prior-client extras stay off.
-    const namedExact = requested.plans.length >= 2 && !requested.wantsAlternatives;
+    const exclusiveNamed = require('./comparisonRules').isExclusivePlanSet(requestQuery);
+    const namedExact = exclusiveNamed || (requested.plans.length >= 2 && !requested.wantsAlternatives);
     const plans = namedExact
       ? mergePlansPreserve([], requested.plans, requested.plans)
       : mergePlansPreserve(prev.plans || [], body.plans, requested.plans);

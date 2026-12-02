@@ -270,7 +270,9 @@ describe('quantity limits stay hidden until the agent asks', () => {
       networks: [], inNetworkPlans: ['HealthSun VitalCare (H5431-021)'], outOfNetworkPlans: [],
     }));
     const text = N.renderedAnswer(docs, 'ZIP 33322. Meds: meclizine. Compare H5431-021.', { drugs });
-    assert.match(text, /Show quantity limits\?/);
+    assert.doesNotMatch(text, /Show quantity limits\?/);
+    const html = fs.readFileSync(path.join(__dirname, '../artifacts/max-demo-FINAL-v7.html'), 'utf8');
+    assert.match(html, /data-testid="show-quantity-limits"/);
     assert.doesNotMatch(text.split('**Meds**')[1] || '', /QL 30\/30/);
     const accepted = N.renderedAnswer(docs, 'ZIP 33322. Meds: meclizine. Compare H5431-021.\nShow quantity limits.', { drugs });
     assert.match(accepted, /QL 30\/30/);

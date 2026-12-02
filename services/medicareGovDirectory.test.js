@@ -1,0 +1,67 @@
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  skipLiveMedicareGov,
+  mergePartialPdfWithMedicareGov,
+  mergeCompletePdfWithMedicareGov,
+} = require('./medicareGovDirectory');
+
+describe('medicare.gov second source for carrier directories', () => {
+  const pdfMiss = { status: 'checked', inNetwork: false, matches: [], partialList: true, county: 'miamiDade' };
+
+  it('skips live medicare.gov inside node:test unless a lookup is injected', () => {
+    const { runningUnderNodeTest } = require('./medicareGovDirectory');
+    assert.equal(runningUnderNodeTest(), true);
+    assert.equal(skipLiveMedicareGov({}), true);
+    assert.equal(skipLiveMedicareGov({ medicareGovLookup: async () => ({}) }), false);
+  });
+
+  it('partial PDF miss + medicare.gov miss → bothSourcesMiss', async () => {
+    const r = await mergePartialPdfWithMedicareGov({
+      pdf: pdfMiss,
+      npi: '1174697569',
+      zip: '33177',
+      contractPrefix: 'H1019',
+      medicareGovLookup: async () => ({ checked: true, listedPlanIds: [] }),
+    });
+    assert.equal(r.bothSourcesMiss, true);
+    assert.equal(r.inNetwork, false);
+  });
+
+  it('partial PDF miss + medicare.gov blocked → not bothSourcesMiss', async () => {
+    const r = await mergePartialPdfWithMedicareGov({
+      pdf: pdfMiss,
+      npi: '1174697569',
+      zip: '33177',
+      contractPrefix: 'H5431',
+      medicareGovLookup: async () => ({ checked: false, blocked: true, listedPlanIds: [] }),
+    });
+    assert.equal(Boolean(r.bothSourcesMiss), false);
+    assert.equal(r.medicareGovBlocked, true);
+  });
+
+  it('complete PDF miss stays Out-capable even when medicare.gov is skipped', async () => {
+    const r = await mergeCompletePdfWithMedicareGov({
+      pdf: { status: 'checked', inNetwork: false, matches: [] },
+      npi: '1174697569',
+      zip: '33172',
+      contractPrefix: 'H0982',
+    });
+    assert.equal(r.inNetwork, false);
+    assert.equal(Boolean(r.bothSourcesMiss), false);
+    assert.equal(r.status, 'checked');
+  });
+
+  it('medicare.gov listed IDs mark a complete-PDF miss In at plan level', async () => {
+    const r = await mergeCompletePdfWithMedicareGov({
+      pdf: { status: 'checked', inNetwork: false, matches: [] },
+      npi: '1174697569',
+      zip: '33172',
+      contractPrefix: 'H0982',
+      medicareGovLookup: async () => ({ checked: true, listedPlanIds: ['H0982-007', 'H1019-006'] }),
+    });
+    assert.equal(r.inNetwork, true);
+    assert.equal(r.planLevelOnly, true);
+    assert.deepEqual(r.plans, ['H0982-007']);
+  });
+});
