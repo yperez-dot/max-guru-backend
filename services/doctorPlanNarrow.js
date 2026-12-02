@@ -2290,7 +2290,10 @@ function namedPlanColumns(named, matrix, doctors) {
         checkPending: Boolean(pending),
         directoryFinished: dirDone,
         carrierHit,
-        sharedNetworkTwinIn: Boolean(carrier && carrierHitIsPlanHit(carrier, np.planId) && carrierHit && !locOon),
+        sharedNetworkTwinIn: Boolean(
+          carrier && carrierHitIsPlanHit(carrier, np.planId) && carrierHit && !locOon
+          && !(net && (net.planLevelOnly || net.source === 'medicare.gov'))
+        ),
         partialDirectory: (isPartialDirectory(d, carrier) || incompleteGuest) && (dirDone || carrierWasAttempted(d, carrier)),
         orgCompleteMiss: carrier === 'HealthSun' && doctorIsOrg(d),
       });
@@ -2368,20 +2371,36 @@ function careplusFlag(docs) {
   });
   if (usedGuest) return '';
   const listed = [];
+  const mgovListed = [];
   let unchecked = 0;
   let missed = 0;
+  let bothMiss = 0;
+  let blocked = 0;
   for (const d of docs || []) {
     const net = (d.networks || []).find((x) => /careplus/i.test(String(x.carrier)));
     if (net && net.inNetwork && (net.directoryMatches || []).length) {
       const m = net.directoryMatches[0];
       listed.push(`${titleCase(shortDoctor(d))} = ${m.name} (p. ${m.pages.join(', ')})`);
+    } else if (net && net.inNetwork && (net.source === 'medicare.gov' || net.planLevelOnly)) {
+      const ids = (net.plans || []).map(planIdOf).filter(Boolean).join(', ');
+      mgovListed.push(`${titleCase(shortDoctor(d))}${ids ? ` (${ids})` : ''}`);
     } else if (!net || net.status !== 'checked') unchecked += 1;
-    else missed += 1;
+    else {
+      missed += 1;
+      if (net.bothSourcesMiss) bothMiss += 1;
+      if (net.medicareGovBlocked) blocked += 1;
+    }
   }
-  const found = listed.length ? ` Listed: ${listed.join('; ')}.` : '';
-  const miss = missed ? ` ${missed} not listed — the CarePlus PDF is a partial list, so that is "not confirmed", not Out; verify at CarePlusHealthPlans.com/FindCare.` : '';
+  let asOf = '';
+  try { asOf = require('./careplusDirectory').careplusIndexAsOfLabel() || ''; } catch (_) { asOf = ''; }
+  const found = listed.length ? ` Listed in directory: ${listed.join('; ')}.` : '';
+  const mgov = mgovListed.length ? ` Listed on medicare.gov: ${mgovListed.join('; ')}.` : '';
+  const miss = bothMiss
+    ? ` ${bothMiss} not in CarePlus directory or medicare.gov.`
+    : (missed ? ` ${missed} not listed — the CarePlus PDF is a partial list, so that is "not confirmed", not Out; verify at CarePlusHealthPlans.com/FindCare.` : '');
+  const blockedNote = blocked ? ' medicare.gov blocked, retry in a few min.' : '';
   const unch = unchecked ? ` ${unchecked} not checked (no 2027 CarePlus directory loaded for this county yet).` : '';
-  return `⚠️ CarePlus: checked by name against the 2027 CarePlus county provider directory PDF (updated Sep 17, 2026; no NPIs).${found}${miss}${unch}`;
+  return `⚠️ CarePlus: 2027 county PDF (${asOf ? `updated ${asOf}` : 'updated Sep 2026'}; partial) + medicare.gov.${found}${mgov}${miss}${blockedNote}${unch}`;
 }
 
 /** The carrier's live directory answered for this doctor (not pending, not failed, identity confirmed). */
@@ -2576,7 +2595,7 @@ function cellCountText(cells) {
   const inN = cells.filter((c) => c === CELL.in).length;
   const star = cells.filter((c) => c === CELL.inCarrier).length;
   const outN = cells.filter((c) => c === CELL.out).length;
-  const nc = cells.filter((c) => c === R.NOT_CONFIRMED_CELL).length;
+  const nc = cells.filter((c) => c === R.NOT_CONFIRMED_CELL || c === R.CAREPLUS_BOTH_MISS_CELL).length;
   const tN = cells.filter((c) => c === R.TIMED_OUT_CELL).length;
   const unchecked = cells.length - inN - outN - nc - tN - star;
   const rest = [unchecked || (!nc && !tN) ? `${unchecked} unchecked` : '', nc ? `${nc} not confirmed` : '', tN ? `${tN} timed out` : ''].filter(Boolean).join(' · ');
@@ -2587,6 +2606,15 @@ function cellCountText(cells) {
 function dentalRowCell(d, p) {
   if (!d || d.identityPending || !['done', 'partial'].includes(d.status)) return unknownCell(d, p.carrier || carrierKey(p.name));
   return DENTAL.dentalCell(d.dental, p.planId, p.carrier || carrierKey(p.name) || '');
+}
+
+function careplusMissCell(d, p) {
+  const carrier = p.carrier || carrierKey(p.name);
+  if (carrier === 'CarePlus') {
+    const net = networkForCarrier(d, 'CarePlus');
+    if (net && net.bothSourcesMiss) return R.CAREPLUS_BOTH_MISS_CELL;
+  }
+  return R.NOT_CONFIRMED_CELL;
 }
 
 /** Doctors down the side, plans across the top. */
@@ -2609,7 +2637,7 @@ function gridTable(doctors, plans, opts = {}) {
       p.in.includes(who) ? CELL.in
         : (p.inCarrier || []).includes(who) ? CELL.inCarrier
           : p.out.includes(who) ? CELL.out
-            : (p.notConfirmed || []).includes(who) ? R.NOT_CONFIRMED_CELL
+            : (p.notConfirmed || []).includes(who) ? careplusMissCell(d, p)
             : unknownCell(d, p.carrier || carrierKey(p.name))
     ));
   });
@@ -4664,6 +4692,7 @@ module.exports = {
   quietRestrictionMarks,
   namedPlansFromAsk,
   namedPlanColumns,
+  careplusFlag,
   fallbackAnswer,
   doctorLabel,
   drugLabel,

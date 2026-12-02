@@ -58,6 +58,10 @@ function medicareGovCacheGet(key) {
 }
 function medicareGovCacheSet(key, value) {
   if (!value || !value.verified) return;
+  medicareGovCachePut(key, value);
+}
+function medicareGovCachePut(key, value) {
+  if (!value) return;
   medicareGovCache.set(key, { value, expiresAt: Date.now() + MEDICARE_GOV_CACHE_TTL_MS });
   if (medicareGovCache.size > 800) {
     const oldest = medicareGovCache.keys().next().value;
@@ -1524,6 +1528,112 @@ function extractMedicareGovCost(payload, planId, year) {
   return { miss: 'empty_costs' };
 }
 
+function medicareGovProviderCacheKey({ npi, zip, year }) {
+  return `provider|${String(npi || '')}|${String(zip || '')}|${Number(year) || PLAN_YEAR}`;
+}
+
+function extractPlanIdsFromSearch(json) {
+  const list = json?.plans || json?.results || json?.data?.plans || [];
+  const ids = [];
+  for (const p of Array.isArray(list) ? list : []) {
+    const row = p && p.plan && typeof p.plan === 'object' ? { ...p, ...p.plan } : (p || {});
+    const contract = String(row.contract_id || row.contractId || '').toUpperCase();
+    const pid = String(row.plan_id || row.planId || '').replace(/\D/g, '');
+    if (/^[HR]\d{4}$/.test(contract) && pid) {
+      ids.push(`${contract}-${pid.padStart(3, '0').slice(0, 3)}`);
+    }
+  }
+  return [...new Set(ids)];
+}
+
+/**
+ * medicare.gov Plan Compare: which MAPD plans list this NPI at this ZIP.
+ * Same cache / 403-429 backoff / concurrency cap as drugs/cost (fix 13).
+ * A complete miss is cached; a 403/429 is not.
+ */
+async function lookupMedicareGovProviderPlans({ npi, zip, year, fips, planType = 'PLAN_TYPE_MAPD' } = {}, fetchImpl = medicareGovFetch) {
+  const npiNorm = String(npi || '').replace(/\D/g, '');
+  if (!/^\d{10}$/.test(npiNorm)) {
+    return { checked: false, listedPlanIds: [], reason: 'medicare_gov_no_npi' };
+  }
+  const y = Number(year) || PLAN_YEAR;
+  const zip5 = String(zip || '').replace(/\D/g, '').slice(0, 5);
+  let fipsCode = String(fips || '').replace(/\D/g, '');
+  if (!fipsCode) {
+    try { fipsCode = require('./solisDirectory').fipsForZip(zip5) || ''; } catch (_) { fipsCode = ''; }
+  }
+  if (!zip5 || !fipsCode) {
+    return { checked: false, listedPlanIds: [], reason: 'medicare_gov_no_geo' };
+  }
+
+  const cacheKey = medicareGovProviderCacheKey({ npi: npiNorm, zip: zip5, year: y });
+  const useCache = fetchImpl === medicareGovFetch;
+  if (useCache) {
+    const cached = medicareGovCacheGet(cacheKey);
+    if (cached) return { ...cached, cached: true };
+  }
+  const remember = (row) => {
+    if (useCache && row && row.checked && !row.blocked) medicareGovCachePut(cacheKey, row);
+    return row;
+  };
+
+  const listed = [];
+  let lastError = null;
+  let gotOkPage = false;
+  for (let page = 1; page <= 20; page += 1) {
+    const qs = new URLSearchParams({
+      zip: zip5,
+      fips: fipsCode,
+      plan_type: planType,
+      year: String(y),
+      lang: 'en',
+      page: String(page),
+    });
+    const url = `${MEDICARE_GOV_BASE}/plans/search?${qs}`;
+    const body = JSON.stringify({ npis: [npiNorm], prescriptions: [], lis: 'LIS_NO_HELP' });
+    const res = await withMedicareGovSlot(async () => {
+      const once = () => fetchJson(url, {
+        method: 'POST',
+        headers: medicareGovHeaders(),
+        body,
+      }, fetchImpl, 20_000);
+      let r = await once();
+      const blocked = r && (r.status === 403 || r.status === 429);
+      if (blocked || !r.ok || !r.json) {
+        const wait = blocked
+          ? Number(process.env.MEDICARE_GOV_BACKOFF_MS || MEDICARE_GOV_BACKOFF_MS)
+          : Number(process.env.MEDICARE_GOV_RETRY_DELAY_MS || MEDICARE_GOV_RETRY_DELAY_MS);
+        await new Promise((ok) => setTimeout(ok, wait));
+        r = await once();
+      }
+      if (r && (r.status === 403 || r.status === 429)) r.blocked = true;
+      return r;
+    });
+    if (res.blocked) {
+      return { checked: false, blocked: true, listedPlanIds: [], reason: 'medicare_gov_blocked' };
+    }
+    if (!res.ok || !res.json) {
+      lastError = res.error || `medicare_gov_http_${res.status}`;
+      break;
+    }
+    gotOkPage = true;
+    const ids = extractPlanIdsFromSearch(res.json);
+    listed.push(...ids);
+    if (ids.length < 10) break;
+  }
+  if (!gotOkPage) {
+    return { checked: false, listedPlanIds: [], reason: lastError || 'medicare_gov_error' };
+  }
+  return remember({
+    checked: true,
+    listedPlanIds: [...new Set(listed)],
+    source: 'medicare.gov',
+    npi: npiNorm,
+    zip: zip5,
+    year: y,
+  });
+}
+
 async function lookupMedicareGov({ drugName, ndc, hintNdc, planId, year, strictName = false }, fetchImpl = medicareGovFetch) {
   const y = Number(year) || PLAN_YEAR;
   const parts = cmsContractParts(planId);
@@ -2496,6 +2606,8 @@ module.exports = {
   lookupSunfireCoverage,
   lookupHumanaFhir,
   lookupMedicareGov,
+  lookupMedicareGovProviderPlans,
+  extractPlanIdsFromSearch,
   lookupConsumerFormulary,
   costSharePlanCandidates,
   medicareGovFetch,

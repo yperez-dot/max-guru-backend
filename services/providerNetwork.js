@@ -504,7 +504,7 @@ function summarizeNpi(state, planYear) {
   if (solisResult.inNetwork && !inNetworkFor.includes(SOLIS_LABEL)) inNetworkFor.push(SOLIS_LABEL);
   if (!careplusResult.error && careplusResult.inNetwork) {
     for (const plan of careplusResult.plans || []) if (!inNetworkFor.includes(plan)) inNetworkFor.push(plan);
-    if (!inNetworkFor.includes(CAREPLUS_LABEL)) inNetworkFor.push(CAREPLUS_LABEL);
+    if (!careplusResult.planLevelOnly && !inNetworkFor.includes(CAREPLUS_LABEL)) inNetworkFor.push(CAREPLUS_LABEL);
   }
   const healthsunResult = state.healthsunResult || HEALTHSUN_UNAVAILABLE;
   if (healthsunResult.inNetwork && !inNetworkFor.includes(HEALTHSUN_LABEL)) inNetworkFor.push(HEALTHSUN_LABEL);
@@ -618,8 +618,14 @@ function formatDoctorText({ doctorName, zip, planYear, providerResults, sunfire,
       } else {
         out += `CarePlus directory: not listed for this plan — not in network.\n`;
       }
+    } else if (cr && cr.source === 'medicare.gov' && cr.inNetwork) {
+      out += `CarePlus: listed on medicare.gov${(cr.plans || []).length ? ` — ${(cr.plans || []).join('; ')}` : ''}.\n`;
     } else if (cr && cr.inNetwork) {
       out += `CarePlus 2027 directory: LISTED as ${(cr.matches || []).map((m) => `${m.name} (${CAREPLUS_COUNTY[m.county] || m.county} PDF p. ${(m.pages || []).join(', ')})`).join('; ')} — name match (the PDF has no NPIs).\n`;
+    } else if (cr && cr.medicareGovBlocked) {
+      out += `CarePlus 2027 directory (${CAREPLUS_COUNTY[cr.county] || cr.county || 'county'}, updated ${cr.asOf || 'Sep 2026'}): not listed. medicare.gov blocked, retry in a few min.\n`;
+    } else if (cr && cr.bothSourcesMiss) {
+      out += `CarePlus: not in CarePlus directory or medicare.gov — both are partial lists, so this is NOT Out.\n`;
     } else if (cr && cr.status === 'checked' && cr.partialList) {
       out += `CarePlus 2027 directory (${CAREPLUS_COUNTY[cr.county] || cr.county || 'county'}, updated ${cr.asOf || 'Sep 2026'}): not listed — but the PDF is a PARTIAL list, so this is NOT Out. Confirm at CarePlusHealthPlans.com/FindCare.\n`;
     } else if (cr && cr.status === 'skipped') {
@@ -729,6 +735,9 @@ function structuredFor(doctorName, providerResults, { status, sunfireLabels = []
         plans: (firstProvider.careplusResult && firstProvider.careplusResult.plans) || [],
         outOfNetworkPlans: (firstProvider.careplusResult && firstProvider.careplusResult.outOfNetworkPlans) || [],
         directoryMatches: (firstProvider.careplusResult && firstProvider.careplusResult.matches) || [],
+        bothSourcesMiss: Boolean(firstProvider.careplusResult && firstProvider.careplusResult.bothSourcesMiss),
+        medicareGovBlocked: Boolean(firstProvider.careplusResult && firstProvider.careplusResult.medicareGovBlocked),
+        planLevelOnly: Boolean(firstProvider.careplusResult && firstProvider.careplusResult.planLevelOnly),
       },
       { carrier: DOCTORS_PLAN_LABEL, inNetwork: firstProvider.inNetworkFor.includes(DOCTORS_PLAN_LABEL), status: (firstProvider.lookupErrors || []).includes('Doctors HealthCare Plans') ? 'failed' : 'checked' },
       {

@@ -5,4 +5,5 @@ __pycache__/
 *.pyc
 data/max-usage.json
 data/max-workups.json
+data/careplus-pdfs/
 staging.env
