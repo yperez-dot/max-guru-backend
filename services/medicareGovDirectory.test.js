@@ -10,6 +10,8 @@ describe('medicare.gov second source for carrier directories', () => {
   const pdfMiss = { status: 'checked', inNetwork: false, matches: [], partialList: true, county: 'miamiDade' };
 
   it('skips live medicare.gov inside node:test unless a lookup is injected', () => {
+    const { runningUnderNodeTest } = require('./medicareGovDirectory');
+    assert.equal(runningUnderNodeTest(), true);
     assert.equal(skipLiveMedicareGov({}), true);
     assert.equal(skipLiveMedicareGov({ medicareGovLookup: async () => ({}) }), false);
   });

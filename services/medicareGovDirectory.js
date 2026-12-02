@@ -10,9 +10,16 @@ function cmsId9(id) {
   return m ? m[1] : '';
 }
 
+function runningUnderNodeTest() {
+  if (process.env.NODE_TEST_CONTEXT) return true;
+  if (process.execArgv.some((a) => a === '--test' || String(a).startsWith('--test'))) return true;
+  if (process.argv.includes('--test')) return true;
+  return false;
+}
+
 function skipLiveMedicareGov({ fetchImpl, medicareGovLookup } = {}) {
   if (typeof medicareGovLookup === 'function') return false;
-  if (process.env.NODE_TEST_CONTEXT) return true;
+  if (runningUnderNodeTest()) return true;
   if (fetchImpl && fetchImpl !== fetch) return true;
   return false;
 }
@@ -113,6 +120,7 @@ async function mergeCompletePdfWithMedicareGov({
 module.exports = {
   cmsId9,
   skipLiveMedicareGov,
+  runningUnderNodeTest,
   lookupCarrierMedicareGovPlans,
   mergePartialPdfWithMedicareGov,
   mergeCompletePdfWithMedicareGov,

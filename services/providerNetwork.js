@@ -45,25 +45,18 @@ const healthsunDirectory = require('./healthsunDirectory');
 const {
   mergePartialPdfWithMedicareGov,
   mergeCompletePdfWithMedicareGov,
+  skipLiveMedicareGov,
 } = require('./medicareGovDirectory');
 const HEALTHSUN_LABEL = 'HealthSun';
 const HEALTHSUN_COUNTY = healthsunDirectory.COUNTY_LABEL;
 const HEALTHSUN_UNAVAILABLE = { status: 'unavailable', inNetwork: false, matches: [], partialList: true };
-async function healthsunFor(rec, zip, planYear) {
+function healthsunFor(rec, zip, planYear) {
   if (Number(planYear) === 2026 || rec.isOrg) return HEALTHSUN_UNAVAILABLE;
-  let pdf;
   try {
-    pdf = healthsunDirectory.healthsunCheck({ firstName: rec.firstName, middleName: rec.middleName, lastName: rec.lastName, zip });
+    return healthsunDirectory.healthsunCheck({ firstName: rec.firstName, middleName: rec.middleName, lastName: rec.lastName, zip });
   } catch (_) {
     return HEALTHSUN_UNAVAILABLE;
   }
-  return mergePartialPdfWithMedicareGov({
-    pdf,
-    npi: rec.npi,
-    zip,
-    year: planYear,
-    contractPrefix: 'H5431',
-  });
 }
 function careplusFor(rec, zip, planYear, guestPlanIds) {
   if (Number(planYear) === 2026) return Promise.resolve(CAREPLUS_UNAVAILABLE);
@@ -83,21 +76,13 @@ function careplusFor(rec, zip, planYear, guestPlanIds) {
   }).catch(() => CAREPLUS_UNAVAILABLE);
 }
 const SOLIS_UNAVAILABLE = { status: 'unavailable', inNetwork: false, matches: [] };
-async function solisFor(rec, zip, planYear) {
+function solisFor(rec, zip, planYear) {
   if (Number(planYear) === 2026 || typeof solisDirectory.solisCheck !== 'function') return SOLIS_UNAVAILABLE;
-  let pdf;
   try {
-    pdf = solisDirectory.solisCheck({ firstName: rec.firstName, middleName: rec.middleName, lastName: rec.lastName, zip });
+    return solisDirectory.solisCheck({ firstName: rec.firstName, middleName: rec.middleName, lastName: rec.lastName, zip });
   } catch (_) {
     return SOLIS_UNAVAILABLE;
   }
-  return mergeCompletePdfWithMedicareGov({
-    pdf,
-    npi: rec.npi,
-    zip,
-    year: planYear,
-    contractPrefix: 'H0982',
-  });
 }
 const npiRegistryMod = require('./npiRegistry');
 const { resolveNpiRecords, displayName, allLocationAddresses, cleanDoctorQuery, suggestSimilarProviders, parseName, spellingDistance } = npiRegistryMod;
@@ -448,10 +433,10 @@ function npiRecordInfo(p) {
 function startNpiChecks(rec, { zip, planYear, guestPlanIds, rank = 0 }) {
   const state = {
     ...rec,
-    // Solis / HealthSun: local PDF index first; medicare.gov is a second source (skipped in tests).
-    solisResult: undefined,
+    // Solis / HealthSun PDF indexes are local and instant. medicare.gov overlays in production only.
+    solisResult: solisFor(rec, zip, planYear),
     careplusResult: undefined,
-    healthsunResult: undefined,
+    healthsunResult: healthsunFor(rec, zip, planYear),
     fhir: undefined,
     fhirFailed: [],
     doctorsResult: undefined,
@@ -468,7 +453,7 @@ function startNpiChecks(rec, { zip, planYear, guestPlanIds, rank = 0 }) {
   );
   const track = (field, promise, fallback) => promise
     .then((v) => { state[field] = v; }, () => { state[field] = fallback; });
-  const done = Promise.all([
+  const checks = [
     limited('fhir', () => fhirCheck(npi, { isOrg: Boolean(rec.isOrg) }), rank).then(
       (v) => { state.fhirFailed = v.failed; state.fhir = v.hits; state.devotedNetworks = v.devotedNetworks || null; },
       () => { state.fhirFailed = FHIR_CARRIERS.map((c) => c.name); state.fhir = []; },
@@ -479,10 +464,18 @@ function startNpiChecks(rec, { zip, planYear, guestPlanIds, rank = 0 }) {
     track('uhcResult', retried('uhc', () => queryUhcGuest(npi, { zip, year: planYear, planIds: guestPlanIds })), { inNetwork: false, plans: [], outOfNetworkPlans: [], error: 'request_failed', year: String(planYear) }),
     track('humanaResult', retried('humana', () => queryHumanaFindcare(npi, { zip, year: planYear, planIds: guestPlanIds })), { inNetwork: false, plans: [], outOfNetworkPlans: [], error: 'request_failed', year: String(planYear) }),
     track('careplusResult', retried('careplus', () => careplusFor(rec, zip, planYear, guestPlanIds)), CAREPLUS_UNAVAILABLE),
-    track('solisResult', Promise.resolve().then(() => solisFor(rec, zip, planYear)), SOLIS_UNAVAILABLE),
-    track('healthsunResult', Promise.resolve().then(() => healthsunFor(rec, zip, planYear)), HEALTHSUN_UNAVAILABLE),
-  ]);
-  return { state, done };
+  ];
+  if (!skipLiveMedicareGov()) {
+    const solisPdf = state.solisResult;
+    const hsPdf = state.healthsunResult;
+    checks.push(track('solisResult', mergeCompletePdfWithMedicareGov({
+      pdf: solisPdf, npi: rec.npi, zip, year: planYear, contractPrefix: 'H0982',
+    }), solisPdf || SOLIS_UNAVAILABLE));
+    checks.push(track('healthsunResult', mergePartialPdfWithMedicareGov({
+      pdf: hsPdf, npi: rec.npi, zip, year: planYear, contractPrefix: 'H5431',
+    }), hsPdf || HEALTHSUN_UNAVAILABLE));
+  }
+  return { state, done: Promise.all(checks) };
 }
 
 const TIMED_OUT = { inNetwork: false, plans: [], outOfNetworkPlans: [], error: 'timeout' };
@@ -520,8 +513,8 @@ function summarizeNpi(state, planYear) {
   const uhcResult = pick('uhcResult', 'UHC guest Find a Doctor');
   const humanaResult = pick('humanaResult', 'Humana Find Care');
   const careplusResult = pick('careplusResult', 'CarePlus Find Care');
-  const solisResult = pick('solisResult', 'Solis Health Plans');
-  const healthsunResult = pick('healthsunResult', 'HealthSun directory');
+  const solisResult = state.solisResult || SOLIS_UNAVAILABLE;
+  const healthsunResult = state.healthsunResult || HEALTHSUN_UNAVAILABLE;
 
   if (doctorsResult.inNetwork && !inNetworkFor.includes(DOCTORS_PLAN_LABEL)) inNetworkFor.push(DOCTORS_PLAN_LABEL);
   if (solisResult.inNetwork) {
