@@ -173,7 +173,7 @@ describe('Show benefits is offered once', () => {
 });
 
 describe('New client workspace', () => {
-  it('replaces the queue screen: its own workspace, eligibility + must-have questions first, then auto-queue', () => {
+  it('replaces the queue screen: its own workspace, eligibility + must-have questions first, then Submit', () => {
     const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '../artifacts/max-demo-FINAL-v7.html'), 'utf8');
     assert.doesNotMatch(html, /function QueuePanel\(/);
     assert.doesNotMatch(html, /function ComparePanel\(/);
@@ -181,9 +181,10 @@ describe('New client workspace', () => {
     assert.match(html, /data-testid="new-client-header"/);
     assert.match(html, /data-testid="new-client-sidebar"/);
     assert.match(html, /are any of them a must\?/);
-    // the comparison only starts once every question is answered
-    const fn = html.slice(html.indexOf('const wsAnswer'), html.indexOf('const wsToggleMust'));
+    // the comparison only starts when she clicks Submit with every question answered
+    const fn = html.slice(html.indexOf('const wsConfirmAnswers'), html.indexOf('const wsFinish'));
     assert.match(fn, /medicaidDone && csnpDone && mustDone/);
+    assert.match(fn, /void wsRun\(id, a\)/);
     // finished client updates the same workup and keeps its results
     const fin = html.slice(html.indexOf('const wsFinish'), html.indexOf('const wsPoll'));
     assert.match(fin, /body\.id = id/);

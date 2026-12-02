@@ -95,7 +95,7 @@ describe('Bug 4: gating must be answered; typed answers count; no text re-ask af
     const html = fs.readFileSync(HTML, 'utf8');
     assert.equal(html.includes('openWorkup(workup.id, fullRequest ? { pendingAsk: rawText }'), false);
     assert.match(html, /medicaidDone/);
-    assert.match(html, /WS_MEDICAID\[answers\.medicaid\]\[1\]/);
+    assert.match(html, /WS_MEDICAID\[a\.medicaid\]/);
     assert.equal(html.includes('Put it in the box'), false);
     assert.match(html, /startNewClient\(\); void wsSubmit\(t\);/);
   });

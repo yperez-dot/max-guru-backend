@@ -79,8 +79,12 @@
    * lower, ALL CAPS, or inverted ("aLLAF") → "Allaf"; "McDonald", "DelPar", "O'Neil" and initials stay as typed; a
    * surname particle after the first word stays lowercase ("Mario del Cid").
    */
+  /** "Sheeta Ghosh's" → "Sheeta Ghosh". Leaves O'Shea / O'Neil alone (capital after the apostrophe). */
+  function stripPossessive(s) {
+    return String(s || '').replace(/([A-Za-zÀ-ÿ])['’]s\b/g, '$1');
+  }
   function displayPersonName(name) {
-    const words = String(name || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+    const words = stripPossessive(String(name || '')).replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
     return words.map((w, i) => {
       const letters = w.replace(/[^A-Za-zÀ-ÿ]/g, '');
       if (!letters) return w;
@@ -145,7 +149,7 @@
 
   // ─── search form ─────────────────────────────────────────────────────────
   function cleanDoctorQuery(name) {
-    let s = String(name || '').replace(/\s+/g, ' ').trim();
+    let s = stripPossessive(String(name || '')).replace(/\s+/g, ' ').trim();
     if (!s || /^\d{10}$/.test(s)) return s;
     // "Dr.Armando Rivero" — a dotted title may be glued to the name (Victor Rocha, 2026-10-08).
     s = s.replace(/^(?:(?:dra?s?|mr|mrs|ms)\.\s*|(?:dra?s?|doctor|mr|mrs|ms)\s+)/i, '');
@@ -174,7 +178,7 @@
   }
   function parseName(fullName) {
     if (!fullName || typeof fullName !== 'string') return {};
-    let cleaned = fullName.trim();
+    let cleaned = stripPossessive(fullName).trim();
     cleaned = cleaned.replace(TITLE_RE, '');
     cleaned = cleaned.replace(/\s+at\s+.+$/i, '');
     cleaned = cleaned.replace(/,?\s+(MD|DO|NP|PA|RN|APRN|DDS|DMD|DPM|OD|DC|PharmD|PhD|ARNP)\.?$/i, '').trim();
@@ -269,7 +273,7 @@
 
   return {
     CRED_TOKEN_RE, CREDENTIAL_RE, DEGREE_TOKEN_RE, SPECIALTY_HINT_RE, ORG_HINT_RE, ORG_NAME_RE, ROLE_WORDS_RE, SURNAME_PARTICLES,
-    titleCase, nameCase, displayPersonName, stripTitle, stripDegreeSuffix, cleanName,
+    titleCase, nameCase, displayPersonName, stripPossessive, stripTitle, stripDegreeSuffix, cleanName,
     looksLikeOrganization, looksLikeOrganizationDisplay, isOrganizationName,
     cleanDoctorQuery, parseName,
     joinedParticleSplits, splitParticleJoins, surnameVariants, surnameKey, compoundLastName,
@@ -5103,6 +5107,28 @@
     return String(text == null ? '' : text).replace(/\s*[·,;-]?\s*\(?cost (?:is )?(?:the )?same across (?:all )?strengths\)?/gi, '');
   }
 
+  function csnpIndicesFromEligibility(el) {
+    const src = el && typeof el === "object" ? el : {};
+    const c = String(src.csnp || src.csnpStatus || "").toLowerCase();
+    if (c === "none" || c === "no") return [0];
+    if (c === "unsure" || /not sure/.test(c)) return [5];
+    const conds = Array.isArray(src.conditions) ? src.conditions : [];
+    const mapped = [];
+    const seen = {};
+    conds.forEach((raw) => {
+      const s = String(raw || "").toLowerCase();
+      const i = /diabet/.test(s) ? 1 : (/chf|heart/.test(s) ? 2 : (/copd|lung/.test(s) ? 3 : (s ? 4 : null)));
+      if (i != null && !seen[i]) { seen[i] = true; mapped.push(i); }
+    });
+    if (mapped.length) return mapped;
+    if (c === "confirmed" || c === "yes") return [4];
+    if (/diabet/.test(c)) return [1];
+    if (/chf|heart/.test(c)) return [2];
+    if (/copd|lung/.test(c)) return [3];
+    if (src.csnpIndex != null) return Array.isArray(src.csnpIndex) ? src.csnpIndex.slice() : [src.csnpIndex];
+    return undefined;
+  }
+
   function answersFromEligibility(workup) {
     const el = (workup && workup.eligibility && typeof workup.eligibility === "object") ? workup.eligibility : {};
     const med = String(el.medicaid || el.medicaidStatus || "").toLowerCase();
@@ -5111,14 +5137,9 @@
         : med === "qmb" || /qmb/.test(med) ? 2
           : med === "slmb" || /slmb/.test(med) ? 3
             : med === "qi" || med === "msp" ? (med === "qi" ? 4 : 2)
-              : (el.medicaidIndex != null ? el.medicaidIndex : undefined);
-    const c = String(el.csnp || el.csnpStatus || "").toLowerCase();
-    const csnp = c === "none" || c === "no" ? 0
-      : /diabetes/.test(c) ? 1
-        : /chf|heart/.test(c) ? 2
-          : /copd|lung/.test(c) ? 3
-            : c === "confirmed" || c === "yes" ? 4
-              : (el.csnpIndex != null ? el.csnpIndex : undefined);
+              : (med === "unsure" || /not sure/.test(med) ? 5
+                : (el.medicaidIndex != null ? el.medicaidIndex : undefined));
+    const csnp = csnpIndicesFromEligibility(el);
     const names = Array.isArray(el.mustKeep) ? el.mustKeep : (typeof el.mustKeep === "string" && el.mustKeep ? el.mustKeep.split(/;|,/) : []);
     const docs = ((workup && workup.doctors) || []).map((d) => String((d && d.name) || d || "").toLowerCase());
     const mustPick = names.map((n) => docs.findIndex((d) => d && String(n).toLowerCase().trim() && d.indexOf(String(n).toLowerCase().trim()) >= 0)).filter((i) => i >= 0);
@@ -5196,6 +5217,7 @@
     sameClientLead,
     newestClientZip,
     workupZipLine,
+    csnpIndicesFromEligibility,
     answersFromEligibility,
     restoreWorkspaceFromWorkup,
   };
@@ -7620,7 +7642,7 @@ HARD RULES -- these override everything else:
 11. NON-COMMISSIONABLE STATUS -- if a plan has "nonCommissionable": true, proactively mention this as a neutral fact whenever that plan comes up, even if the person didn't ask -- an agent deciding whether to pursue a sale needs this upfront, not buried. State it plainly using "nonCommissionableNote" for the reason (e.g. "heads up, this one's non-commissionable for new sales -- renewals aren't affected"). This is a fact disclosure, not a ranking signal -- say it the same neutral way you'd state a copay, then keep answering whatever else was asked. Never use non-commissionable status as a reason to steer someone toward or away from a plan (same discipline as Rule 1). If "pendingVerification": true, say the flag itself is confirmed but the specific detail in "verificationNote" is still being confirmed internally -- e.g. "this one's flagged non-commissionable, but the effective date is still being verified with Katy, so double-check before you rely on it for an active deal."
 12. PART B GIVEBACK -- if a plan has a "partBGiveback" field, that's a real dollar figure extracted directly from that plan's official SOB PDF (see "partBGivebackSource"), not an estimate. Mention it proactively when discussing premium, giveback, or "what's the deal with this plan" type questions -- agents ask about this a lot and it's easy to undersell a plan by leaving it out. Don't assume a plan has no giveback just because its "type" isn't "Giveback" -- HMO, CSNP, and PPO plans can carry a real Part B reduction too, so always check the field itself rather than the type label. If a plan has no "partBGiveback" field, do NOT say "this plan has no giveback" as a confirmed fact -- say the data doesn't have a giveback figure on file for that plan, since the field is only populated for plans where the SOB was actually checked and a giveback line was found; absence isn't the same as a confirmed zero.
 13. EXPANDED DETAIL FIELDS -- most plans also carry deeper fields beyond the core benefits: "rxDeductible", "tier1" through "tier6" (drug cost-sharing tiers), "specialistCopay", "pcpCopay", "erCopay", "urgentCareCopay", "inpatientHospital", "outpatientHospital", "advancedImaging", "ambulance", "acupuncture", "planDeductible", "starRating", and a detailed dental breakdown ("dentalDeepCleaning", "dentalDentures", "dentalFillings", "dentalRootCanals", "dentalExtractions", "dentalCrowns", "dentalBridges", "dentalImplants"). Use these whenever an agent asks something more specific than the core benefit summary -- e.g. "what's her specialist copay" or "does this cover root canals." These fields came from THEI's full master plan grid (not the earlier condensed one) and were spot-checked against official SOBs only where explicitly noted -- most were not individually re-verified the way premium/MOOP/dental/OTC/vision/transportation/hearing/giveback were. Treat them as reliable working data, cite the plan the same way as anything else (Rule 2), but if an agent is about to make a high-stakes decision on one of these newer fields specifically (e.g. quoting an exact specialist copay to a client), it's fair to add a quick "worth double-checking that one against the current SOB" -- not because it's likely wrong, just because it hasn't been through the same verification pass as the core fields. Not every plan has every one of these fields populated -- if a field's missing for a plan, say the data doesn't have it on file, don't guess or assume it's $0.
-13b. DENTAL PROCEDURE QUESTIONS (crowns, bridges, implants, dentures, fillings, root canals, extractions, deep cleaning) -- read the matching field FIRST (dentalCrowns, dentalBridges, dentalImplants, dentalDentures, etc.) plus any Crowns/Bridges rows in the 2026/2027 CarePlus KB. Answer the named plan (CMS ID) directly: yes/no + frequency + copay/$0 when the THEI grid has it. Cite carrier + plan name + plan ID + THEI grid (or CarePlus KB). Do NOT answer only "$0 varies". Do NOT dump every chronic / CarePlus C-SNP unless they asked for a comparison. If this county's cell is vague junk ("$0 varies", "varies", "not listed", blank) and the SAME CMS ID in the sibling county (or a CarePlus statewide / SoB note) has a clear frequency or Yes/No, use the clearer sibling value and say so. AFTER the grid answer, you may note SoB/EOC for CDT-level edge cases (prior auth, specific codes). Do not lead with a SoB hedge and do not send the agent to ChatGPT. Search_knowledge for the plan ID + procedure (e.g. "H1019-150 crowns", carriers/careplus-carecomplete-h1019-150, carriers/careplus-plans-florida-2027) when the attached PLAN DATA cell is vague or they asked 2027.
+13b. DENTAL PROCEDURE QUESTIONS (crowns, bridges, implants, dentures, fillings, root canals, extractions, deep cleaning) -- read the matching field FIRST (dentalCrowns, dentalBridges, dentalImplants, dentalDentures, etc.) plus any Crowns/Bridges rows in the 2026/2027 CarePlus KB. Answer the named plan (CMS ID) directly: yes/no + frequency + copay/$0 when the THEI grid has it. Cite carrier + plan name + plan ID + THEI grid (or CarePlus KB). Do NOT answer only "$0 varies". Do NOT dump every chronic / CarePlus C-SNP unless they asked for a comparison. If this county's cell is vague junk ("$0 varies", "varies", "not listed", blank) and the SAME CMS ID in the sibling county (or a CarePlus statewide / SoB note) has a clear frequency or Yes/No, use the clearer sibling value and say so. AFTER the grid answer, you may note SoB/EOC for CDT-level edge cases (prior auth, specific codes). Do not lead with a SoB hedge and do not send the agent to ChatGPT. Search_knowledge for the plan ID + procedure (e.g. "H1019-150 crowns", carriers/careplus-carecomplete-h1019-150, carriers/careplus-plans-florida-2027) when the attached PLAN DATA cell is vague or they asked 2027. IMPLANTS ON A COMPARISON: copy the server's THEI 2027 grid side-by-side for the compared plans (Humana No, Aetna No, Solis Yes). A grid value like "2" or "2 / year" is covered. Also name other plans offered in the client's county whose grid shows implant coverage (Broward: HealthSun H5431-012 "2", WellCare Simple H1032-196 "2 / year"). Never say "only X lists them" when other county plans cover implants. Do NOT auto-add those plans; offer to add them.
 13c. C-SNP QUALIFYING CONDITIONS -- "chronicConditions" is that C-SNP's qualifying-condition list straight from the grid's Chronic Conditions row; quote it when asked which conditions qualify. "ssbciChronicConditions" (+ "ssbciChronicConditionsUrl") is the separate SSBCI row, usually a "Chronic Condition Look Up" link -- never call that the plan's qualifying list or say the list is missing when "chronicConditions" has it.
 14. LIGHTER-SOURCE PLANS -- a small number of plans have "sourceQuality": "planfinder_unverified" instead of "kb". These came from a carrier's own plan-comparison webpage, not a full official Summary of Benefits, so several fields that other plans have (dental dollar amounts, hearing aid coverage amounts, detailed transportation/imaging/hospital costs) are genuinely absent rather than just unverified -- don't fill those gaps with a guess or a similar plan's numbers. When discussing one of these plans, mention plainly that this one hasn't had a full SOB pulled yet (e.g. "heads up, I only have the carrier's summary page for this one, not the full SOB -- worth pulling that before quoting exact dental/hearing amounts"). Everything else about how to handle the plan (no ranking, cite the source, etc.) still applies normally.
 15. HOSPITAL NETWORK DATA -- If ATTACHED_PLAN_YEAR is 2027, HOSPITAL NETWORK DATA is the THEI 2027 Plan Comparison Grid, Hospitals x Carrier tab (Yes/No per carrier, including Baptist PCPs and UM PCP). PCP questions (does this plan have Baptist primary care / UM PCPs / UHealth primary care doctors?) use the Baptist PCPs and UM PCP rows ONLY — Baptist PCP is Yes for FL BLUE only (MedicareMax No as of 01.01.2027; Baptist Hospital × MedicareMax stays Yes); UM PCP is Yes for HealthSun and Simply only. Hospital questions (is Baptist Hospital / University of Miami in-network?) use Baptist Hospital and University of Miami and the other hospital rows. Do not answer a PCP ask from a hospital row or a hospital ask from a PCP row. Humana is Yes at the UM hospital and No for UM PCP. A cell that starts with Yes is in-network; No is out; a blank cell is not on the grid — do not invent. Carrier names are informal: MedicareMax and Preferred Care Partner are UHC sub-brands; Humana PPO is distinct from Humana (HMO). Cite THEI 2027 Plan Comparison Grid, Hospitals x Carrier tab. Extra carriers with no grid column (Prominence, Freedom, Optimum) are in umSiteSupplement — label those as from UHealth's Insurance Plans Accepted page (fetched 11.02.2026), never as the grid. If ATTACHED_PLAN_YEAR is 2026, use the 2026 HOSPITALS list (inNetworkCarriers) and surface any note field; do not apply the 2027 PCP rows to 2026. A hospital or PCP row not in the attached list is not in the current data — say so, do not guess.
@@ -8392,8 +8414,8 @@ function CompareFollowUp({ result, askedEligibility }) {
 }
 
 // ─── New client workspace ───────────────────────────────────────────────────
-// "New client" opens an empty workspace: paste the client, tap the Medicaid/MSP and C-SNP answers,
-// and the comparison queues itself (server runs 2 at a time). Results land in this same workspace.
+// "New client" opens an empty workspace: paste the client, tap Medicaid/MSP, C-SNP, and must-doctors,
+// then Submit to start the comparison (server runs 2 at a time). Results land in this same workspace.
 const WS_STORE_KEY = "max_ws_v1";
 const WS_MEDICAID = [
   ["No Medicaid / no MSP", "No Medicaid"], ["Full Medicaid", "Full Medicaid"], ["MSP: QMB", "Medicaid: QMB"],
@@ -8429,7 +8451,7 @@ function WsChoices({ title, options, value, onPick, testid }) {
       <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 6 }}>{title}</div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
         {options.map(([label], idx) => {
-          const on = value === idx;
+          const on = Array.isArray(value) ? value.includes(idx) : value === idx;
           return (
             <button key={label} data-testid={testid + "-" + idx} onClick={() => onPick(idx)} style={{
               padding: "8px 12px", borderRadius: 10, fontFamily: "var(--font)", fontSize: 13, fontWeight: 600, cursor: "pointer",
@@ -8444,6 +8466,26 @@ function WsChoices({ title, options, value, onPick, testid }) {
 
 const wsDoctorList = (f) => linesOf((f && f.doctors) || "").map((d) => d.replace(/\s*\*$/, ""));
 const wsNeedsMust = (f) => linesOf((f && f.doctors) || "").length > 0 && !linesOf(f.doctors).some((d) => /\*$/.test(d));
+const WS_CSNP_EXCLUSIVE = [0, 5];
+const WS_CSNP_COND = { 1: "diabetes", 2: "heart", 3: "lung" };
+const wsCsnpList = (v) => Array.isArray(v) ? v.slice() : (v == null || v === "" ? [] : [v]);
+function wsToggleExclusiveMulti(current, idx, exclusiveIdxs) {
+  const exclusive = exclusiveIdxs.indexOf(idx) >= 0;
+  const cur = wsCsnpList(current);
+  if (exclusive) return cur.length === 1 && cur[0] === idx ? cur : [idx];
+  const next = cur.filter((i) => exclusiveIdxs.indexOf(i) < 0);
+  if (next.indexOf(idx) >= 0) return next.filter((i) => i !== idx);
+  next.push(idx);
+  return next;
+}
+function wsQuestionsReady(ws) {
+  const a = (ws && ws.answers) || {};
+  const medicaidDone = a.medicaid != null && !!(WS_MEDICAID[a.medicaid] && WS_MEDICAID[a.medicaid][1] !== undefined);
+  const csnpIdxs = wsCsnpList(a.csnp);
+  const csnpDone = csnpIdxs.length > 0 && csnpIdxs.every((i) => WS_CSNP[i] && WS_CSNP[i][1] !== undefined);
+  const mustDone = !wsNeedsMust(ws && ws.fields) || a.must === "none" || (Array.isArray(a.mustPick) && a.mustPick.length > 0) || (Array.isArray(a.must) && a.must.length > 0);
+  return medicaidDone && csnpDone && mustDone;
+}
 
 // Sidebar status for a client workspace: { text, tone, fresh } or null when it has no comparison state.
 function wsSidebarStatus(ws) {
@@ -8463,7 +8505,7 @@ function wsSidebarStatus(ws) {
   return null;
 }
 
-function ClientWsCard({ ws, onSubmit, onAnswer, onToggleMust, onExport, onCancel }) {
+function ClientWsCard({ ws, onSubmit, onAnswer, onToggleMust, onConfirm, onExport, onCancel }) {
   const [text, setText] = useState("");
   const [reading, setReading] = useState(false);
   const [readErr, setReadErr] = useState("");
@@ -8562,10 +8604,10 @@ function ClientWsCard({ ws, onSubmit, onAnswer, onToggleMust, onExport, onCancel
         {stage === "questions" && (<>
           <div style={{ marginTop: 10, fontSize: 13, color: "var(--muted)" }}>A few quick answers before I compare plans. Plans that need them stay out until they're confirmed.</div>
           <WsChoices testid="ws-medicaid" title="1. Does the client have Medicaid or a Medicare Savings Program?" options={WS_MEDICAID} value={a.medicaid} onPick={(idx) => onAnswer("medicaid", idx)} />
-          <WsChoices testid="ws-csnp" title="2. Does the client have a C-SNP qualifying chronic condition, confirmed by diagnosis?" options={WS_CSNP} value={a.csnp} onPick={(idx) => onAnswer("csnp", idx)} />
+          <WsChoices testid="ws-csnp" title="2. Does the client have a C-SNP qualifying chronic condition, confirmed by diagnosis? Check every one that applies." options={WS_CSNP} value={a.csnp} onPick={(idx) => onAnswer("csnp", idx)} />
           {wsNeedsMust(f) && (
             <div style={{ marginTop: 12 }}>
-              <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 6 }}>3. Of this doctors list, are any of them a must?</div>
+              <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 6 }}>3. Of this doctors list, are any of them a must? Check every one that applies.</div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
                 {wsDoctorList(f).map((d, idx) => {
                   const picked = Array.isArray(a.mustPick) && a.mustPick.includes(idx);
@@ -8585,7 +8627,10 @@ function ClientWsCard({ ws, onSubmit, onAnswer, onToggleMust, onExport, onCancel
               </div>
             </div>
           )}
-          <div style={{ marginTop: 10, fontSize: 12, color: "var(--muted)" }}>As soon as everything above is answered, the comparison starts by itself.</div>
+          <div style={{ marginTop: 12, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+            <button data-testid="ws-must-confirm" disabled={!wsQuestionsReady(ws) || !onConfirm} onClick={() => onConfirm && onConfirm()} style={queueBtn(true)}>Submit</button>
+            <span style={{ fontSize: 12, color: "var(--muted)" }}>Check every option that applies, then Submit. The comparison does not start until you do.</span>
+          </div>
         </>)}
         {(stage === "starting" || stage === "running") && <div data-testid="ws-status" style={{ marginTop: 10, fontWeight: 700, color: "var(--plum)" }}>{status}</div>}
         {stage === "running" && j && (j.status === "doctors" || j.status === "meds") && (
@@ -9362,11 +9407,11 @@ function App() {
         const lvl = (el.levels || []).join(" ");
         answers.medicaid = /QI/i.test(lvl) ? 4 : /SLMB/i.test(lvl) ? 3 : 2;
       } else if (el.medicaid === "unsure") answers.medicaid = 5;
-      if (el.csnp === "none") answers.csnp = 0;
+      if (el.csnp === "none") answers.csnp = [0];
       else if (el.csnp === "confirmed") {
-        const cond = ((el.conditions || [])[0] || "").toLowerCase();
-        answers.csnp = cond === "diabetes" ? 1 : (cond === "heart" || cond === "chf") ? 2 : cond === "lung" ? 3 : 4;
-      } else if (el.csnp === "unsure") answers.csnp = 5;
+        const restored = window.MaxClientWorkups.csnpIndicesFromEligibility(el);
+        answers.csnp = restored && restored.length ? restored : [4];
+      } else if (el.csnp === "unsure") answers.csnp = [5];
       setWs(workup.id, { id: workup.id, workupId: workup.id, stage: "questions", rawText, fields, answers, name: fields.clientName, error: "" });
       setWs("new", { busy: false, error: "" });
       // A full new request on a name that already has a workup must be processed as THIS ask
@@ -9383,20 +9428,30 @@ function App() {
     setWs(id, { stage: "starting", error: "" });
     try {
       const a = answersNow || ws.answers || {};
-      const phrase = [WS_MEDICAID[a.medicaid][1], WS_CSNP[a.csnp][1]].filter(Boolean).join(". ");
+      const csnpIdxs = wsCsnpList(a.csnp);
+      const csnpPhrase = csnpIdxs.map((i) => WS_CSNP[i] && WS_CSNP[i][1]).filter((p) => p != null).join(". ");
+      const phrase = [WS_MEDICAID[a.medicaid] && WS_MEDICAID[a.medicaid][1], csnpPhrase].filter(Boolean).join(". ");
       const data = await compareRequest("POST", "/parse", { text: [String(ws.rawText || "").trim(), phrase].filter(Boolean).join(". ") });
       const f = data.fields || {};
       let doctorLines = wsDoctorList(ws.fields);
       if (wsNeedsMust(ws.fields) && Array.isArray(a.must)) doctorLines = doctorLines.map((d, idx) => (a.must.includes(idx) ? d + " *" : d));
       else doctorLines = linesOf(ws.fields.doctors);
-      const fields = { ...ws.fields, doctors: doctorLines.join("\n"), noMedicaid: Boolean(f.noMedicaid), eligibility: f.eligibility || null, wantsAlternatives: Boolean(f.wantsAlternatives) || !f.exclusivePlanSet };
-      if (ws.workupId && f.eligibility) {
+      const conds = csnpIdxs.map((i) => WS_CSNP_COND[i]).filter(Boolean);
+      let eligibility = f.eligibility || null;
+      if (eligibility) {
+        if (csnpIdxs.indexOf(0) >= 0) eligibility = { ...eligibility, csnp: "none" };
+        else if (csnpIdxs.indexOf(5) >= 0) eligibility = { ...eligibility, csnp: "unsure" };
+        else if (conds.length) eligibility = { ...eligibility, csnp: "confirmed", conditions: conds };
+        else if (csnpIdxs.length) eligibility = { ...eligibility, csnp: "confirmed" };
+      }
+      const fields = { ...ws.fields, doctors: doctorLines.join("\n"), noMedicaid: Boolean(f.noMedicaid), eligibility, wantsAlternatives: Boolean(f.wantsAlternatives) || !f.exclusivePlanSet };
+      if (ws.workupId && eligibility) {
         try {
           await workupsRequest("PUT", "/" + ws.workupId, {
             id: ws.workupId,
             clientName: fields.clientName,
             zip: fields.zip,
-            eligibility: f.eligibility,
+            eligibility,
           });
         } catch (_) { /* keep the job running even if the save lags */ }
       }
@@ -9410,25 +9465,35 @@ function App() {
   const wsAnswer = (id, key, idx) => {
     const cur = wsMapRef.current[id];
     if (!cur || cur.stage !== "questions") return;
-    const answers = { ...(cur.answers || {}), [key]: idx };
+    const prev = cur.answers || {};
+    let answers;
+    if (key === "csnp") answers = { ...prev, csnp: wsToggleExclusiveMulti(prev.csnp, idx, WS_CSNP_EXCLUSIVE) };
+    else if (key === "must" && idx === "none") answers = { ...prev, must: "none", mustPick: [] };
+    else answers = { ...prev, [key]: idx };
     setWs(id, { answers });
-    const medicaidDone = answers.medicaid != null && !!(WS_MEDICAID[answers.medicaid] && WS_MEDICAID[answers.medicaid][1] !== undefined);
-    const csnpDone = answers.csnp != null && !!(WS_CSNP[answers.csnp] && WS_CSNP[answers.csnp][1] !== undefined);
-    const mustDone = !wsNeedsMust(cur.fields) || answers.must != null;
-    if (medicaidDone && csnpDone && mustDone) void wsRun(id, answers);
   };
 
   const wsToggleMust = (id, idx) => {
     const cur = wsMapRef.current[id];
     if (!cur || cur.stage !== "questions") return;
     const a = cur.answers || {};
-    const pick = Array.isArray(a.must) ? a.must.slice() : (Array.isArray(a.mustPick) ? a.mustPick.slice() : []);
+    const pick = Array.isArray(a.mustPick) ? a.mustPick.slice() : (Array.isArray(a.must) ? a.must.slice() : []);
     const nextPick = pick.includes(idx) ? pick.filter((x) => x !== idx) : [...pick, idx];
-    const answers = { ...a, mustPick: nextPick, must: nextPick.length ? nextPick : undefined };
+    const answers = { ...a, mustPick: nextPick };
+    if (nextPick.length) answers.must = undefined;
     setWs(id, { answers });
-    const medicaidDone = answers.medicaid != null && !!(WS_MEDICAID[answers.medicaid] && WS_MEDICAID[answers.medicaid][1]);
-    const csnpDone = answers.csnp != null && !!(WS_CSNP[answers.csnp] && WS_CSNP[answers.csnp][1]);
-    if (medicaidDone && csnpDone && answers.must != null) void wsRun(id, answers);
+  };
+
+  const wsConfirmAnswers = (id) => {
+    const cur = wsMapRef.current[id];
+    if (!cur || cur.stage !== "questions") return;
+    const a = { ...(cur.answers || {}) };
+    if (wsNeedsMust(cur.fields) && a.must !== "none" && Array.isArray(a.mustPick) && a.mustPick.length) a.must = a.mustPick.slice();
+    setWs(id, { answers: a });
+    const medicaidDone = a.medicaid != null && !!(WS_MEDICAID[a.medicaid] && WS_MEDICAID[a.medicaid][1] !== undefined);
+    const csnpDone = wsCsnpList(a.csnp).length > 0 && wsCsnpList(a.csnp).every((i) => WS_CSNP[i] && WS_CSNP[i][1] !== undefined);
+    const mustDone = !wsNeedsMust(cur.fields) || a.must === "none" || (Array.isArray(a.must) && a.must.length > 0);
+    if (medicaidDone && csnpDone && mustDone) void wsRun(id, a);
   };
 
   const wsFinish = async (id, job) => {
@@ -10402,6 +10467,7 @@ function App() {
               onSubmit={(text) => void wsSubmit(text)}
               onAnswer={(key, idx) => wsAnswer(m.wsId, key, idx)}
               onToggleMust={(idx) => wsToggleMust(m.wsId, idx)}
+              onConfirm={() => wsConfirmAnswers(m.wsId)}
               onExport={(kind) => wsExport(m.wsId, kind)}
               onCancel={() => void wsCancel(m.wsId)} />
           ) : m.role === "queueResult" ? (
