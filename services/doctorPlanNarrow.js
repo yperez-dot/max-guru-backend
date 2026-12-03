@@ -4330,10 +4330,15 @@ function drugCell(row, unsureNotCovered, result, opts = {}) {
     return `${row.edLabel} ${EXP.formatMedCell(row, null, { showQl: opts.showQl, drugName: (result && result.drugName) || '' })}${mixed}${unknown}`.replace(/\s+/g, ' ').trim();
   }
   if (row.verified && row.coverage === 'not_covered') {
-    // Insulin: IRA $35 cap applies when covered; an unverified miss is ⚠️ confirm in Sunfire,
-    // never a flat Not covered (Yahoska / Toujeo SoloStar, 2026-12-03).
-    if (insulin && !/^sunfire$/i.test(String(row.source || ''))) return '⚠️ confirm in Sunfire';
-    return (unsureNotCovered || insulin) ? (insulin ? '⚠️ confirm in Sunfire' : 'Confirm') : 'Not covered';
+    // Insulin: IRA $35 cap applies when covered. medicare.gov "not covered" on a device
+    // NDC stays ⚠️ confirm in Sunfire. A carrier book that was actually parsed and has
+    // no Toujeo row is Not covered (Yahoska / Mr. Paredes H4140-022, 2026-12-03).
+    if (insulin) {
+      return EXP.formatMedCell(row, null, {
+        drugName: (result && (result.drugName || result.inputName)) || (row && (row.drugName || row.query)) || '',
+      });
+    }
+    return unsureNotCovered ? 'Confirm' : 'Not covered';
   }
   if (row.verified && row.tier) {
     return `${EXP.formatMedCell(row, null, { showQl: opts.showQl, drugName: (result && result.drugName) || '' })}${mixed}${unknown}`.replace(/\s+/g, ' ').trim();

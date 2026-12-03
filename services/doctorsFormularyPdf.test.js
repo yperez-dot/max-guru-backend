@@ -1,5 +1,6 @@
 const { describe, it, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
 const {
   SOURCE_PDF,
   PBP_REMAP_2027,
@@ -9,8 +10,11 @@ const {
   doctorsPbpAliases,
   parseDoctorsFormularyText,
   matchDrugRow,
+  formularyTextHasDrug,
   lookupDoctorsFormulary,
   resetDoctorsFormularyCache,
+  BUNDLED_FORMULARY_TEXT,
+  FORMULARY_AS_OF,
 } = require('./doctorsFormularyPdf');
 
 const LAYOUT_FIXTURE = `
@@ -150,6 +154,43 @@ describe('lookupDoctorsFormulary', () => {
     assert.equal(hit.verified, false);
     assert.ok(hit.reason);
     assert.notEqual(hit.tier, 4);
+  });
+
+  it('marks Toujeo not_covered when the 2027 book has Lantus but no Toujeo', async () => {
+    const fetchImpl = async () => textRes(`
+Drug Name/Nombre del Medicamento                  Tier/Nivel de
+                                                     Medicamento
+ELIQUIS ORAL TABLET 5 MG                                     3        QL (74 per 30 days)
+LANTUS SOLOSTAR U-100 INSULIN SUBCUTANEOUS INSULIN PEN 100 UNIT/ML (3 ML)          3        QL (30 per 30 days)
+TRESIBA FLEXTOUCH U-100 SUBCUTANEOUS INSULIN PEN 100 UNIT/ML (3 ML)                3        QL (30 per 28 days)
+TRINTELLIX ORAL TABLET 10 MG, 20 MG,                         4        ST; QL (30 per 30 days)
+5 MG
+`);
+    const miss = await lookupDoctorsFormulary(
+      { drugName: 'Toujeo SoloStar', planId: 'H4140-022', year: 2027 },
+      fetchImpl
+    );
+    assert.equal(miss.verified, true);
+    assert.equal(miss.coverage, 'not_covered');
+    assert.equal(miss.tier, null);
+    assert.equal(miss.source, SOURCE_PDF);
+    const lantus = await lookupDoctorsFormulary(
+      { drugName: 'Lantus SoloStar', planId: 'H4140-022', year: 2027 },
+      fetchImpl
+    );
+    assert.equal(lantus.verified, true);
+    assert.equal(lantus.coverage, 'covered');
+    assert.equal(lantus.tier, 3);
+  });
+
+  it('bundled 2027 extract has no Toujeo and still prices Lantus', () => {
+    const text = fs.readFileSync(BUNDLED_FORMULARY_TEXT, 'utf8');
+    assert.match(text, /H4140_DRUGLIST2027_C|FORMULARY/);
+    assert.match(text, /LANTUS SOLOSTAR/i);
+    assert.doesNotMatch(text, /toujeo/i);
+    assert.equal(formularyTextHasDrug(text, 'Toujeo SoloStar'), false);
+    assert.equal(formularyTextHasDrug(text, 'Lantus'), true);
+    assert.equal(FORMULARY_AS_OF, '10/05/2026');
   });
 
   it('skips non-Doctors plans without fetching', async () => {

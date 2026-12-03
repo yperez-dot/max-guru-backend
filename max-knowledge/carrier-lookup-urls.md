@@ -35,7 +35,7 @@ Use these links when an agent needs to check if a provider is in-network or if a
 - **Provider Lookup (2027 directory page):** https://www.doctorshcp.com/2027providers/
   - _The old `/2026Providers/` page now returns 404. DrMax-Dade (H4140-022) and DrSelect-SFL (H4140-023) share one network (Yahoska, 2026-10-06)._
 - **Drug/Formulary Lookup (2027 PDF — Max uses this):** https://www.doctorshcp.com/wp-content/uploads/2027_FORMULARY.pdf
-  - _Landing: https://www.doctorshcp.com/2027druglist/. Shared H4140 list (tier + PA/ST/QL). 2027 PBP remap: H4140-001→022, H4140-012→023, H4140-004→024. Do not use the member portal or the page search widget._
+  - _Landing: https://www.doctorshcp.com/2027druglist/. Shared H4140 list (tier + PA/ST/QL). 2027 PBP remap: H4140-001→022, H4140-012→023, H4140-004→024. Do not use the member portal or the page search widget. Live WordPress 403 falls back to repo extract `data/doctors-formulary-2027.txt` (PDF updated 10/05/2026, H4140_DRUGLIST2027_C). Toujeo is **not** on this list (insulin pages 78–81; index T p. 248)._
 - **Drug/Formulary Lookup (2026 archive):** https://www.doctorshcp.com/2026druglist/
 
 ---

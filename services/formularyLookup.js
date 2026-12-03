@@ -2183,6 +2183,49 @@ function costShareFromPlanObject(plan, tier) {
   return { value: formatCostShare(raw), source: 'plan_data' };
 }
 
+const SOLIS_EOC_022 = 'https://soliscdrapi.azurewebsites.net/doc/EOC022_ENG_Next';
+const SOLIS_SOB_022 = 'https://soliscdrapi.azurewebsites.net/doc/SB022_ENG_Next';
+const SOLIS_ANOC_022 = 'https://soliscdrapi.azurewebsites.net/doc/ANOC022_Eng_Next';
+
+/**
+ * Insulin cost-share from the plan's 2027 EOC/SOB — not the IRA $35 ceiling and
+ * not a silent KB guess. H0982-022 T3 insulin is $0 (EOC Ch. 6 §5.2 p. 116).
+ * IRA $35 is a cap; a $0 plan copay stays $0.
+ */
+function insulinCostShareFromPlanDocs(planId, year, tier) {
+  if (Number(year) !== 2027 || !tier) return null;
+  const parsed = parseCmsId(planId);
+  if (!parsed) return null;
+  if (parsed.base === 'H0982-022') {
+    const t = Number(tier);
+    if (t === 3) {
+      return {
+        value: '$0',
+        source: 'solis_eoc',
+        document:
+          'Solis Healthy Living (HMO) H0982-022 2027 Evidence of Coverage, Chapter 6 Section 5.2, page 116',
+        url: SOLIS_EOC_022,
+        page: 116,
+        also:
+          'ANOC 2027 p.13: Tier 3 Preferred Brand $0 copayment — You pay $0 per month supply of each covered insulin product on this tier. SOB 2027 p.12 Tier 3 $0 copay; p.9/p.12 insulin ceiling $35/month.',
+        sobUrl: SOLIS_SOB_022,
+        anocUrl: SOLIS_ANOC_022,
+      };
+    }
+    if (t === 5) {
+      return {
+        value: '$35',
+        source: 'solis_eoc',
+        document:
+          'Solis Healthy Living (HMO) H0982-022 2027 Evidence of Coverage, Chapter 6 Section 5.2, pages 114 and 116',
+        url: SOLIS_EOC_022,
+        page: 116,
+      };
+    }
+  }
+  return null;
+}
+
 /** sunfire | humana_fhir | medicare_gov | solis_pdf | consumer_pdf | none — the debug line's source names. */
 function debugSourceName(source) {
   const s = String(source || '');
@@ -2529,6 +2572,9 @@ async function lookupFormulary(
       const displayId = displayPlanId(id);
       if (hit && hit.verified) {
         const share =
+          (insulinAsk && hit.coverage !== 'not_covered'
+            ? insulinCostShareFromPlanDocs(id, y, hit.tier)
+            : null) ||
           costShareFromKnowledge(id, y, hit.tier) ||
           (y === 2026 ? costShareFromPlanObject(planObj, hit.tier) : null);
         const row = {
@@ -2943,6 +2989,7 @@ module.exports = {
   extractMedicareGovCost,
   costShareFromKnowledge,
   costShareFromPlanObject,
+  insulinCostShareFromPlanDocs,
   lookupFormulary,
   cachedPlanDrugLookup,
   planDrugKey,

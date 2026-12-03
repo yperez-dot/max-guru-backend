@@ -448,14 +448,25 @@ test('Toujeo cells: IRA $35 cap, no varies-by-product, unverified miss is ⚠️
   const EXP = require('../artifacts/comparison-export.js');
   assert.equal(EXP.isInsulinDrug('Toujeo SoloStar'), true);
   assert.equal(EXP.capInsulinCost('$47'), '$35');
+  assert.equal(EXP.capInsulinCost('$0'), '$0');
   assert.equal(EXP.formatMedCell({ verified: true, coverage: 'covered', tier: '3', costShare: '$25' }, null, { drugName: 'Toujeo' }), 'T3 $25');
+  assert.equal(EXP.formatMedCell({ verified: true, coverage: 'covered', tier: '3', costShare: '$0' }, null, { drugName: 'Toujeo SoloStar' }), 'T3 $0');
   assert.equal(EXP.formatMedCell({ verified: true, coverage: 'not_covered', source: 'medicare_gov' }, null, { drugName: 'Toujeo SoloStar' }), '⚠️ confirm in Sunfire');
+  assert.equal(EXP.formatMedCell({ verified: true, coverage: 'not_covered', source: 'doctors_formulary_pdf' }, null, { drugName: 'Toujeo SoloStar' }), 'Not covered');
   const cell = N.drugCell(
     { verified: true, coverage: 'not_covered', source: 'medicare_gov', mixedProducts: true },
     false,
     { drugName: 'Toujeo SoloStar' },
   );
   assert.equal(cell, '⚠️ confirm in Sunfire');
+  assert.equal(
+    N.drugCell(
+      { verified: true, coverage: 'not_covered', source: 'doctors_formulary_pdf' },
+      false,
+      { drugName: 'Toujeo SoloStar' },
+    ),
+    'Not covered',
+  );
   const covered = N.drugCell(
     { verified: true, coverage: 'covered', tier: '3', costShare: '$25', mixedProducts: true, pa: false, st: false, ql: false },
     false,
@@ -661,6 +672,24 @@ test('Toujeo on Solis is the book row (IRA $35), not ⚠️ confirm in Sunfire',
   ));
   assert.match(cell, /T\d/);
   assert.match(cell, /\$35/);
+  assert.doesNotMatch(cell, /confirm in Sunfire/i);
+});
+
+test('Toujeo on Solis H0982-022 is T3 $0 from the 2027 EOC, not the IRA ceiling', () => {
+  const F = require('./formularyLookup');
+  const S = require('./solisFormulary');
+  const hit = S.solisFormularyLookup('toujeo', 'H0982-022', 2027);
+  const share = F.insulinCostShareFromPlanDocs('H0982-022', 2027, hit.tier);
+  assert.equal(share.value, '$0');
+  assert.equal(share.source, 'solis_eoc');
+  assert.equal(share.page, 116);
+  const cell = N.drugCell(
+    { verified: true, coverage: 'covered', tier: hit.tier, costShare: share.value, source: hit.source, pa: hit.pa, st: hit.st, ql: hit.ql },
+    false,
+    { drugName: 'Toujeo Solostar' },
+  );
+  assert.equal(cell, 'T3 $0');
+  assert.doesNotMatch(cell, /\$35/);
   assert.doesNotMatch(cell, /confirm in Sunfire/i);
 });
 
