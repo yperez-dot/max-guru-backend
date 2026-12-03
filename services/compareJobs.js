@@ -717,6 +717,7 @@ async function runJob(job, { lookupOneDoctor = lookupDoctor, lookupRx = lookupFo
             zip: input.zip,
             year: input.year,
             planIds: guestPlanIdsFor([input.plans, input.currentPlans, input.addedPlans], askText),
+            specialty: d.specialty,
           }, { deadlineAt, npiCap: 2 })),
           new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('timed out'), { timedOut: true })), left); }),
         ]);
@@ -744,10 +745,10 @@ async function runJob(job, { lookupOneDoctor = lookupDoctor, lookupRx = lookupFo
         try {
           const left = Math.max(250, until - Date.now());
           const r = await Promise.race([
-            Promise.resolve().then(() => lookupOneDoctor({ doctorName: d.name, npi: d.npi, zip: input.zip, year: input.year }, { deadlineAt: until, npiCap: 2, background: true })),
+            Promise.resolve().then(() => lookupOneDoctor({ doctorName: d.name, npi: d.npi, zip: input.zip, year: input.year, specialty: d.specialty }, { deadlineAt: until, npiCap: 2, background: true })),
             new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('timed out'), { timedOut: true })), left); }),
           ]);
-          if (r && r.status !== 'timeout') doctorStructs[k] = { ...(r.structured || {}), requestedName: d.name, ...(d.npi ? { requestedNpi: d.npi } : {}), status: r.status, mustKeep: Boolean(d.mustKeep) };
+          if (r && r.status !== 'timeout') doctorStructs[k] = { ...(r.structured || {}), requestedName: d.name, ...(d.npi ? { requestedNpi: d.npi } : {}), ...(d.specialty ? { requestedSpecialty: d.specialty } : {}), status: r.status, mustKeep: Boolean(d.mustKeep) };
         } catch (_) { /* keep the timed-out row */ }
         finally { clearTimeout(timer); }
         job.progress.recheck.done += 1;

@@ -88,6 +88,10 @@ const npiRegistryMod = require('./npiRegistry');
 const { resolveNpiRecords, displayName, allLocationAddresses, cleanDoctorQuery, suggestSimilarProviders, parseName, spellingDistance } = npiRegistryMod;
 const extractNpi = (x) => ((String(x || '').match(/\b(\d{10})\b/) || [])[1] || '');
 const sameNameCandidates = (...a) => (typeof npiRegistryMod.sameNameCandidates === 'function' ? npiRegistryMod.sameNameCandidates(...a) : []);
+const extractAskedSpecialty = (name) => (typeof npiRegistryMod.extractAskedSpecialty === 'function' ? npiRegistryMod.extractAskedSpecialty(name) : '');
+const selectNpiRecords = (...a) => (typeof npiRegistryMod.selectNpiRecords === 'function' ? npiRegistryMod.selectNpiRecords(...a) : { pick: a[0] || [], ask: [] });
+const sameNameDirectoryHit = (...a) => (typeof npiRegistryMod.sameNameDirectoryHit === 'function' ? npiRegistryMod.sameNameDirectoryHit(...a) : null);
+const specialtyAgrees = (...a) => (typeof npiRegistryMod.specialtyAgrees === 'function' ? npiRegistryMod.specialtyAgrees(...a) : null);
 const DENTAL_HINT_RE = /\b(?:dds|d\.d\.s|dmd|d\.m\.d|dentist\w*|dentisry|dental)\b/i;
 const { conversationAskText } = require('./planYear');
 const { batchSummaryForModel, narrowingAnswered, comparisonAskText, selectComparison, renderedAnswer, dedupeDoctorRows } = require('./doctorPlanNarrow');
@@ -852,6 +856,47 @@ function stripSavedStatus(raw) {
     .trim();
 }
 
+/**
+ * Stamp the specialty she typed, and when a directory (or leftover NPPES candidate) lists the
+ * same name + specialty under a different NPI, attach directoryAlias so the grid does not print
+ * a confident ❌ Out for the wrong NPI (Maritza Paredes / Anthony Gonzalez, 2026-12-03).
+ */
+function decorateDoctorResult(result, { records, picked, askedSpecialty, rawName, typedNpi, live } = {}) {
+  if (!result || !result.structured) return result;
+  const structured = result.structured;
+  if (askedSpecialty && !structured.requestedSpecialty) structured.requestedSpecialty = askedSpecialty;
+  if (typedNpi || structured.status === 'not_found') return result;
+  const pickedNpi = (picked && picked.npi) || structured.npi;
+  const hits = [];
+  for (const r of records || []) {
+    if (String(r.number) === String(pickedNpi)) continue;
+    hits.push({
+      npi: r.number,
+      name: displayName(r),
+      specialty: ((r.taxonomies || []).find((t) => t.primary) || {}).desc || '',
+      taxonomies: r.taxonomies,
+      source: 'nppes',
+    });
+  }
+  for (const s of (live && live.npiStates) || []) {
+    for (const h of [...(s.doctorsResult?.nameHits || []), ...(s.humanaResult?.nameHits || []), ...(s.uhcResult?.nameHits || [])]) {
+      if (!h) continue;
+      hits.push({ ...h, source: h.source || 'directory' });
+    }
+  }
+  const alias = sameNameDirectoryHit({ askedName: rawName, specialty: askedSpecialty, lookedUpNpi: pickedNpi, hits });
+  if (!alias) return result;
+  const specMismatch = askedSpecialty && picked
+    ? specialtyAgrees(askedSpecialty, { taxonomies: [{ desc: picked.specialty || '', primary: true }] }) === false
+    : askedSpecialty && structured.specialty
+      ? specialtyAgrees(askedSpecialty, { taxonomies: [{ desc: structured.specialty, primary: true }] }) === false
+      : false;
+  const allOut = !(structured.inNetworkPlans || []).length && (structured.outOfNetworkPlans || []).length;
+  if (!specMismatch && !allOut) return result;
+  structured.directoryAlias = alias;
+  return result;
+}
+
 async function lookupDoctor(input, { deadlineAt, npiCap = SINGLE_NPI_CAP, useCache = true, background = false } = {}) {
   const rawName = stripSavedStatus(input.doctorName || input.name || input.npi || '');
   // Specialty parentheses ("Physical Medicine & Rehabilitation"), including an unclosed wrap,
@@ -880,12 +925,14 @@ async function lookupDoctor(input, { deadlineAt, npiCap = SINGLE_NPI_CAP, useCac
   let finishedAll = false;
 
   const full = (async () => {
+    const askedSpecialty = extractAskedSpecialty(rawName) || input.specialty || input.requestedSpecialty || '';
     const records = await resolveNpiRecords({
       doctorName,
       zip,
       state: input.state || 'FL',
       npi: input.npi,
       limit: 5,
+      specialty: askedSpecialty,
     });
     if (!records.length) {
       // Offer the closest real doctors instead of asking the agent for an NPI.
@@ -893,10 +940,18 @@ async function lookupDoctor(input, { deadlineAt, npiCap = SINGLE_NPI_CAP, useCac
       return notFoundResult(doctorName, suggestions);
     }
     // Two real people with the name she typed near her ZIP (a PA and a dentist): ask which one — never pick silently.
+    // A specialty she named ("Surgeon") ranks first; a unique specialty match is picked; zero specialty
+    // matches is an ask, never a silent CRNA / wrong-specialty pick (Maritza Paredes, 2026-12-03).
     // A name with an NPI, or one plausible person, is looked up as before.
     if (!extractNpi(input.npi) && !extractNpi(doctorName)) {
-      const same = sameNameCandidates(records, doctorName, zip);
-      if (same.length >= 2) return notFoundResult(doctorName, same);
+      const sel = selectNpiRecords(records, rawName, zip, { specialty: askedSpecialty });
+      if (sel.ask.length && !sel.pick.length) return notFoundResult(doctorName, sel.ask);
+      if (sel.ask.length >= 2) return notFoundResult(doctorName, sel.ask);
+      if (sel.pick.length) records.splice(0, records.length, ...sel.pick);
+      else {
+        const same = sameNameCandidates(records, doctorName, zip, { specialty: askedSpecialty });
+        if (same.length >= 2) return notFoundResult(doctorName, same);
+      }
     }
     // "Ricardo Espinosa DMD" / "… dentist": the dentist with that name is the one she means.
     if (DENTAL_HINT_RE.test(doctorName) && records.some((r) => dentalDirectory.isDentistRecord(r))) {
@@ -945,7 +1000,14 @@ async function lookupDoctor(input, { deadlineAt, npiCap = SINGLE_NPI_CAP, useCac
 
     await Promise.all([...runs.map((r) => r.done), sunfirePromise]);
     finishedAll = true;
-    return buildDoctorResult(doctorName, zip, planYear, live, { timedOut: false });
+    return decorateDoctorResult(buildDoctorResult(doctorName, zip, planYear, live, { timedOut: false }), {
+      records,
+      picked: picked[0],
+      askedSpecialty,
+      rawName,
+      typedNpi: extractNpi(input.npi) || extractNpi(doctorName),
+      live,
+    });
   })();
 
   const settled = full.then((result) => {
@@ -1032,6 +1094,7 @@ function normalizeDoctorList(toolInput) {
     if (!d) return;
     const entry = typeof d === 'string' ? { doctorName: d } : { ...d };
     const raw = String(entry.doctorName || entry.name || entry.npi || '').trim();
+    entry.specialty = entry.specialty || extractAskedSpecialty(raw) || undefined;
     entry.doctorName = cleanDoctorQuery(raw) || raw;
     if (!entry.npi && extractNpi(raw)) entry.npi = extractNpi(raw);
     if (!entry.doctorName && !entry.npi) return;

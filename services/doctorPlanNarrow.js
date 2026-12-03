@@ -2542,6 +2542,17 @@ function identityIssue(d) {
   // (Gerry Cabrera, 2026-10-19: "Abilio Armando Coello (NPI 1720081037) is correct", then asked again two turns later).
   if (d.requestedNpi && d.npi && String(d.requestedNpi) === String(d.npi)) return '';
   if (lastNameOnly(d)) return 'last_name';
+  // A directory listed the same name + specialty under a different NPI than the one we resolved —
+  // that is not proof of Out (Maritza Paredes / Anthony Gonzalez CRNA vs surgeon, 2026-12-03).
+  if (d.directoryAlias && d.directoryAlias.npi && String(d.directoryAlias.npi) !== String(d.npi || '')) return 'confirm';
+  const askedSpec = d.requestedSpecialty || d.intakeSpecialty || d.askedSpecialty || '';
+  if (askedSpec && d.specialty) {
+    const agrees = require('./npiRegistry').specialtyAgrees;
+    if (typeof agrees === 'function'
+      && agrees(askedSpec, { taxonomies: [{ desc: d.specialty, primary: true, code: d.taxonomyCode || '' }] }) === false) {
+      return 'confirm';
+    }
+  }
   // She named a medical practice ("Natalie Regalado - Baptist Medical Group") and the name search found a chiropractor /
   // optometrist / podiatrist / dentist with the same name: not the doctor she means (Jackie Alexander, 2026-10-13).
   const credTail = (String(d.doctorName || '').trim().match(/\b(dc|od|dpm|dds|dmd)\.?$/i) || [])[1];
@@ -3731,7 +3742,14 @@ function selectComparison(doctors, askText, opts = {}) {
   }
   const toConfirm = docs.filter((d) => d.identityPending && d.identityPending !== 'wrong');
   if (toConfirm.length) {
-    doctorQs.push(`Confirm the doctor match (their In/Out stays ❔ not confirmed until you do): ${toConfirm.map((d) => `${titleCase(shortDoctor(d))} → ${cleanName(d.doctorName)}${d.npi ? ` (NPI ${d.npi})` : ''}`).join('; ')}. Right doctor${toConfirm.length > 1 ? 's' : ''}? If not, tell me who (no NPI needed).`);
+    doctorQs.push(`Confirm the doctor match (their In/Out stays ❔ not confirmed until you do): ${toConfirm.map((d) => {
+      const base = `${titleCase(shortDoctor(d))} → ${cleanName(d.doctorName)}${d.npi ? ` (NPI ${d.npi})` : ''}`;
+      const alias = d.directoryAlias;
+      if (alias && alias.npi && String(alias.npi) !== String(d.npi || '')) {
+        return `${base}; listed under NPI ${alias.npi}${alias.name ? ` (${alias.name})` : ''}, likely the same doctor?`;
+      }
+      return base;
+    }).join('; ')}. Right doctor${toConfirm.length > 1 ? 's' : ''}? If not, tell me who (no NPI needed).`);
   }
   // Questions (max 3): eligibility first (rule 1), then identity (rule 10), then the rest.
   // Eligibility and identity are asked even after a reply — while they are open, SNP plans
