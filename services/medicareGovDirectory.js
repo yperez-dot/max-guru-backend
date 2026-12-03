@@ -25,7 +25,7 @@ function skipLiveMedicareGov({ fetchImpl, medicareGovLookup } = {}) {
 }
 
 async function lookupCarrierMedicareGovPlans({
-  npi, zip, year = 2027, contractPrefix, fetchImpl, medicareGovLookup,
+  npi, zip, year = 2027, contractPrefix, fetchImpl, medicareGovLookup, knownInPlanIds,
 } = {}) {
   if (!npi) return { checked: false, listedPlanIds: [], skipped: true, reason: 'no_npi' };
   if (skipLiveMedicareGov({ fetchImpl, medicareGovLookup })) {
@@ -35,7 +35,7 @@ async function lookupCarrierMedicareGovPlans({
     ? medicareGovLookup
     : require('./formularyLookup').lookupMedicareGovProviderPlans;
   try {
-    const r = await lookup({ npi, zip, year });
+    const r = await lookup({ npi, zip, year, knownInPlanIds });
     const prefix = String(contractPrefix || '').toUpperCase();
     const ids = (r.listedPlanIds || []).map(cmsId9).filter((id) => id && (!prefix || id.startsWith(prefix)));
     return { ...r, listedPlanIds: ids };
@@ -51,7 +51,7 @@ async function lookupCarrierMedicareGovPlans({
  * the PDF miss as not confirmed.
  */
 async function mergePartialPdfWithMedicareGov({
-  pdf, npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup, askedIds = [],
+  pdf, npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup, askedIds = [], knownInPlanIds,
 } = {}) {
   const base = {
     ...(pdf || {}),
@@ -60,10 +60,13 @@ async function mergePartialPdfWithMedicareGov({
     bothSourcesMiss: false,
     partialList: true,
   };
-  if (pdf && pdf.inNetwork) return { ...base, source: 'pdf' };
+  if (pdf && pdf.inNetwork) {
+    registerDirectoryConfirm({ npi, zip, year, pdf, contractPrefix });
+    return { ...base, source: 'pdf' };
+  }
   if (!pdf || pdf.status !== 'checked') return { ...base, source: 'pdf' };
   const mgov = await lookupCarrierMedicareGovPlans({
-    npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup,
+    npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup, knownInPlanIds,
   });
   const ids = mgov.listedPlanIds || [];
   const asked = (askedIds || []).map(cmsId9).filter(Boolean);
@@ -92,14 +95,28 @@ async function mergePartialPdfWithMedicareGov({
  * checked and missed (Yahoska / Mr. Paredes, 2026-12-03). A skipped or blocked
  * medicare.gov check stays ❔, never ❌.
  */
+function registerDirectoryConfirm({ npi, zip, year, pdf, contractPrefix }) {
+  if (!npi) return;
+  const planIds = [
+    ...((pdf && pdf.plans) || []),
+    contractPrefix,
+  ].filter(Boolean);
+  try {
+    require('./formularyLookup').rememberDirectoryConfirmedPlanIds({ npi, zip, year, planIds });
+  } catch (_) { /* lookup module missing in isolated tests */ }
+}
+
 async function mergeCompletePdfWithMedicareGov({
-  pdf, npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup,
+  pdf, npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup, knownInPlanIds,
 } = {}) {
   const base = { ...(pdf || {}), bothSourcesMiss: false };
-  if (pdf && pdf.inNetwork) return { ...base, source: 'pdf' };
+  if (pdf && pdf.inNetwork) {
+    registerDirectoryConfirm({ npi, zip, year, pdf, contractPrefix });
+    return { ...base, source: 'pdf' };
+  }
   if (!pdf || pdf.status !== 'checked') return { ...base, source: 'pdf' };
   const mgov = await lookupCarrierMedicareGovPlans({
-    npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup,
+    npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup, knownInPlanIds,
   });
   const ids = mgov.listedPlanIds || [];
   if (ids.length) {
@@ -126,13 +143,16 @@ async function mergeCompletePdfWithMedicareGov({
  * and missed. A skipped check drops outOfNetworkPlans so the cell stays ❔.
  */
 async function mergeGuestMissWithMedicareGov({
-  guest, npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup, askedIds = [],
+  guest, npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup, askedIds = [], knownInPlanIds,
 } = {}) {
   const base = { ...(guest || {}), bothSourcesMiss: false };
   if (guest && guest.error) return base;
-  if (guest && guest.inNetwork) return { ...base, source: guest.source || 'guest' };
+  if (guest && guest.inNetwork) {
+    registerDirectoryConfirm({ npi, zip, year, pdf: guest, contractPrefix });
+    return { ...base, source: guest.source || 'guest' };
+  }
   const mgov = await lookupCarrierMedicareGovPlans({
-    npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup,
+    npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup, knownInPlanIds,
   });
   const ids = mgov.listedPlanIds || [];
   const asked = (askedIds || []).map(cmsId9).filter(Boolean);

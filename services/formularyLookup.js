@@ -1643,26 +1643,179 @@ function medicareGovProviderCacheKey({ npi, zip, year }) {
   return `provider|${String(npi || '')}|${String(zip || '')}|${Number(year) || PLAN_YEAR}`;
 }
 
-function extractPlanIdsFromSearch(json) {
+const PROVIDER_UNFILTERED_MIN = 8;
+const providerListedFingerprints = new Map();
+const directoryConfirmedPlans = new Map();
+const PROVIDER_UNTRUSTED_REASONS = new Set([
+  'medicare_gov_no_provider_coverage',
+  'medicare_gov_unfiltered_catalog',
+  'medicare_gov_identical_across_npis',
+  'medicare_gov_contradicts_directory',
+]);
+
+function npiDigits(value) {
+  return String(value || '').replace(/\D/g, '');
+}
+
+function planSearchRow(p) {
+  return p && p.plan && typeof p.plan === 'object' ? { ...p, ...p.plan } : (p || {});
+}
+
+function cmsIdFromPlanRow(p) {
+  const row = planSearchRow(p);
+  const contract = String(row.contract_id || row.contractId || '').toUpperCase();
+  const pid = String(row.plan_id || row.planId || '').replace(/\D/g, '');
+  if (/^[HR]\d{4}$/.test(contract) && pid) {
+    return `${contract}-${pid.padStart(3, '0').slice(0, 3)}`;
+  }
+  return '';
+}
+
+function coverageFromPlan(p) {
+  const row = planSearchRow(p);
+  return row.provider_coverage || (p && p.provider_coverage) || null;
+}
+
+function providerCoverageUsable(pc) {
+  if (!pc || typeof pc !== 'object') return false;
+  if (pc.has_provider_coverage_data === true) return true;
+  const list = pc.providers || pc.provider_list || pc.doctors;
+  return Array.isArray(list) && list.length > 0;
+}
+
+function providerCoverageHitsNpi(pc, npi) {
+  if (!pc || !npi) return false;
+  const list = pc.providers || pc.provider_list || pc.doctors || [];
+  if (!Array.isArray(list) || !list.length) return false;
+  return list.some((x) => {
+    const id = npiDigits(x && (x.npi || x.npi_number || x.provider_npi || x.national_provider_id || x.id));
+    if (id !== npi) return false;
+    if (x.in_network === false || x.inNetwork === false) return false;
+    const st = String(x.network_status || x.networkStatus || x.status || x.coverage || '').toUpperCase();
+    if (st && /OUT/.test(st) && !/IN/.test(st)) return false;
+    return true;
+  });
+}
+
+function searchPlansList(json) {
   const list = json?.plans || json?.results || json?.data?.plans || [];
+  return Array.isArray(list) ? list : [];
+}
+
+function extractPlanIdsFromSearch(json) {
   const ids = [];
-  for (const p of Array.isArray(list) ? list : []) {
-    const row = p && p.plan && typeof p.plan === 'object' ? { ...p, ...p.plan } : (p || {});
-    const contract = String(row.contract_id || row.contractId || '').toUpperCase();
-    const pid = String(row.plan_id || row.planId || '').replace(/\D/g, '');
-    if (/^[HR]\d{4}$/.test(contract) && pid) {
-      ids.push(`${contract}-${pid.padStart(3, '0').slice(0, 3)}`);
-    }
+  for (const p of searchPlansList(json)) {
+    const id = cmsIdFromPlanRow(p);
+    if (id) ids.push(id);
   }
   return [...new Set(ids)];
 }
 
 /**
+ * Split the ZIP catalog from doctor-specific listings.
+ * Live `plans/search` always includes `provider_coverage`, but for CY2027 MAPD
+ * at 33126 `has_provider_coverage_data` is false and `providers` is empty
+ * whether `npis` is filled or not — so the NPI body field does not filter.
+ */
+function extractProviderSearchResult(json, npi) {
+  const npiNorm = npiDigits(npi);
+  const catalogIds = [];
+  const listedIds = [];
+  let coveragePresent = false;
+  let coverageUsable = false;
+  for (const p of searchPlansList(json)) {
+    const id = cmsIdFromPlanRow(p);
+    if (id) catalogIds.push(id);
+    const pc = coverageFromPlan(p);
+    if (pc && typeof pc === 'object') coveragePresent = true;
+    if (!providerCoverageUsable(pc)) continue;
+    coverageUsable = true;
+    if (id && providerCoverageHitsNpi(pc, npiNorm)) listedIds.push(id);
+  }
+  return {
+    catalogIds: [...new Set(catalogIds)],
+    listedIds: [...new Set(listedIds)],
+    coveragePresent,
+    coverageUsable,
+  };
+}
+
+function idSetKey(ids) {
+  return [...new Set((ids || []).map(String).filter(Boolean))].sort().join('|');
+}
+
+function listedCoversConfirmed(listed, confirmed) {
+  const ids = (listed || []).map((id) => String(id || '').toUpperCase());
+  const c = String(confirmed || '').toUpperCase();
+  const id9 = c.match(/^([HR]\d{4}-\d{3})/);
+  if (id9) return ids.includes(id9[1]);
+  const prefix = c.match(/^([HR]\d{4})$/);
+  if (prefix) return ids.some((id) => id.startsWith(`${prefix[1]}-`));
+  return false;
+}
+
+function directoryConfirmedKey({ npi, zip, year }) {
+  return `${npiDigits(npi)}|${String(zip || '').replace(/\D/g, '').slice(0, 5)}|${Number(year) || PLAN_YEAR}`;
+}
+
+function rememberDirectoryConfirmedPlanIds({ npi, zip, year, planIds } = {}) {
+  const npiNorm = npiDigits(npi);
+  const zip5 = String(zip || '').replace(/\D/g, '').slice(0, 5);
+  const y = Number(year) || PLAN_YEAR;
+  if (!npiNorm || !zip5) return;
+  const key = directoryConfirmedKey({ npi: npiNorm, zip: zip5, year: y });
+  const prev = directoryConfirmedPlans.get(key) || [];
+  const next = [...new Set([...prev, ...(planIds || []).map(String).filter(Boolean)])];
+  directoryConfirmedPlans.set(key, next);
+  const cacheKey = medicareGovProviderCacheKey({ npi: npiNorm, zip: zip5, year: y });
+  const cached = medicareGovCacheGet(cacheKey);
+  if (cached && cached.checked && next.some((id) => !listedCoversConfirmed(cached.listedPlanIds || [], id))) {
+    medicareGovCache.delete(cacheKey);
+  }
+}
+
+function resetMedicareGovProviderLookups() {
+  providerListedFingerprints.clear();
+  directoryConfirmedPlans.clear();
+  for (const key of [...medicareGovCache.keys()]) {
+    if (String(key).startsWith('provider|')) medicareGovCache.delete(key);
+  }
+}
+
+function confirmedIdsFor({ npi, zip, year, knownInPlanIds }) {
+  const key = directoryConfirmedKey({ npi, zip, year });
+  return [...new Set([
+    ...(knownInPlanIds || []).map(String).filter(Boolean),
+    ...(directoryConfirmedPlans.get(key) || []),
+  ])];
+}
+
+function fingerprintUnfiltered({ npi, zip, year, listed }) {
+  if ((listed || []).length < PROVIDER_UNFILTERED_MIN) return false;
+  const geo = `${zip}|${year}`;
+  const key = idSetKey(listed);
+  const prev = providerListedFingerprints.get(geo);
+  if (prev && prev.npi !== npi && prev.key === key) {
+    medicareGovCache.delete(medicareGovProviderCacheKey({ npi: prev.npi, zip, year }));
+    return true;
+  }
+  providerListedFingerprints.set(geo, { npi, key });
+  return false;
+}
+
+/**
  * medicare.gov Plan Compare: which MAPD plans list this NPI at this ZIP.
  * Same cache / 403-429 backoff / concurrency cap as drugs/cost (fix 13).
- * A complete miss is cached; a 403/429 is not.
+ *
+ * `plans/search` with `{ npis: [NPI string] }` returns the ZIP MAPD catalog.
+ * Doctor-specific listings live on `plan.provider_coverage`. When that object
+ * is empty (CY2027 live), or the listed set matches the unfiltered catalog /
+ * another NPI, or it misses a carrier-directory confirm, this is unchecked
+ * — never a miss that can become ❌.
  */
-async function lookupMedicareGovProviderPlans({ npi, zip, year, fips, planType = 'PLAN_TYPE_MAPD' } = {}, fetchImpl = medicareGovFetch) {
+async function lookupMedicareGovProviderPlans({
+  npi, zip, year, fips, planType = 'PLAN_TYPE_MAPD', knownInPlanIds,
+} = {}, fetchImpl = medicareGovFetch) {
   const npiNorm = String(npi || '').replace(/\D/g, '');
   if (!/^\d{10}$/.test(npiNorm)) {
     return { checked: false, listedPlanIds: [], reason: 'medicare_gov_no_npi' };
@@ -1684,11 +1837,15 @@ async function lookupMedicareGovProviderPlans({ npi, zip, year, fips, planType =
     if (cached) return { ...cached, cached: true };
   }
   const remember = (row) => {
-    if (useCache && row && row.checked && !row.blocked) medicareGovCachePut(cacheKey, row);
+    const cacheable = row && !row.blocked && (row.checked || PROVIDER_UNTRUSTED_REASONS.has(row.reason));
+    if (useCache && cacheable) medicareGovCachePut(cacheKey, row);
     return row;
   };
 
+  const catalog = [];
   const listed = [];
+  let coveragePresent = false;
+  let coverageUsable = false;
   let lastError = null;
   let gotOkPage = false;
   for (let page = 1; page <= 20; page += 1) {
@@ -1728,20 +1885,69 @@ async function lookupMedicareGovProviderPlans({ npi, zip, year, fips, planType =
       break;
     }
     gotOkPage = true;
-    const ids = extractPlanIdsFromSearch(res.json);
-    listed.push(...ids);
-    if (ids.length < 10) break;
+    const extracted = extractProviderSearchResult(res.json, npiNorm);
+    catalog.push(...extracted.catalogIds);
+    listed.push(...extracted.listedIds);
+    if (extracted.coveragePresent) coveragePresent = true;
+    if (extracted.coverageUsable) coverageUsable = true;
+    if (coveragePresent && !coverageUsable) break;
+    if (extracted.catalogIds.length < 10) break;
   }
   if (!gotOkPage) {
     return { checked: false, listedPlanIds: [], reason: lastError || 'medicare_gov_error' };
   }
-  return remember({
-    checked: true,
-    listedPlanIds: [...new Set(listed)],
+
+  const catalogPlanIds = [...new Set(catalog)];
+  const coverageListed = [...new Set(listed)];
+  const base = {
     source: 'medicare.gov',
     npi: npiNorm,
     zip: zip5,
     year: y,
+    catalogPlanIds,
+  };
+
+  if (coveragePresent && !coverageUsable) {
+    return remember({
+      ...base,
+      checked: false,
+      listedPlanIds: [],
+      reason: 'medicare_gov_no_provider_coverage',
+    });
+  }
+
+  const effectiveListed = coverageUsable ? coverageListed : catalogPlanIds;
+  if (coverageUsable && effectiveListed.length >= PROVIDER_UNFILTERED_MIN
+      && idSetKey(effectiveListed) === idSetKey(catalogPlanIds)) {
+    return remember({
+      ...base,
+      checked: false,
+      listedPlanIds: [],
+      reason: 'medicare_gov_unfiltered_catalog',
+    });
+  }
+  if (fingerprintUnfiltered({ npi: npiNorm, zip: zip5, year: y, listed: effectiveListed })) {
+    return remember({
+      ...base,
+      checked: false,
+      listedPlanIds: [],
+      reason: 'medicare_gov_identical_across_npis',
+    });
+  }
+  const confirmed = confirmedIdsFor({ npi: npiNorm, zip: zip5, year: y, knownInPlanIds });
+  if (confirmed.some((id) => !listedCoversConfirmed(effectiveListed, id))) {
+    return remember({
+      ...base,
+      checked: false,
+      listedPlanIds: [],
+      reason: 'medicare_gov_contradicts_directory',
+    });
+  }
+
+  return remember({
+    ...base,
+    checked: true,
+    listedPlanIds: effectiveListed,
   });
 }
 
@@ -2735,6 +2941,9 @@ module.exports = {
   lookupMedicareGov,
   lookupMedicareGovProviderPlans,
   extractPlanIdsFromSearch,
+  extractProviderSearchResult,
+  rememberDirectoryConfirmedPlanIds,
+  resetMedicareGovProviderLookups,
   lookupConsumerFormulary,
   costSharePlanCandidates,
   medicareGovFetch,
