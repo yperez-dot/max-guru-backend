@@ -1597,7 +1597,10 @@
       const inBlob = (net.plans || []).join(" ");
       const outBlob = (net.outOfNetworkPlans || []).join(" ");
       if (blobHasPlanId(inBlob, plan)) return NETWORK_IN;
-      if (blobHasPlanId(outBlob, plan)) return NETWORK_OUT;
+      if (blobHasPlanId(outBlob, plan)) {
+        const needsSecond = /unitedhealthcare|\buhc\b|solis|humana/i.test(String(net.carrier || ""));
+        if (!needsSecond || net.bothSourcesMiss) return NETWORK_OUT;
+      }
       if (net.locationOon && carrierMatchesPlan(net.carrier, plan)) return NETWORK_OUT;
       if (!carrierMatchesPlan(net.carrier, plan)) continue;
       if (net.status === "pending") {
@@ -1622,6 +1625,9 @@
         if (net.partialList === false || String(net.source || "").toLowerCase() === "findcare") return NETWORK_OUT;
         if (net.bothSourcesMiss) return NETWORK_OUT;
         if (isPartialDirectoryCarrier(net.carrier) || net.partialList) continue;
+        // UHC / Solis / Humana: ❌ only when medicare.gov was also checked
+        // (Mr. Paredes / Yahoska, 2026-12-03). A skipped second source stays Not confirmed.
+        if (/unitedhealthcare|\buhc\b|solis|humana/i.test(String(net.carrier || ""))) continue;
         if (!missIsUnknown) return NETWORK_OUT;
       }
       // Everything else is not an Out: an In for a DIFFERENT plan of the same carrier, a

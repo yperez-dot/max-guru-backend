@@ -20,8 +20,11 @@ describe('network status enum', () => {
     }), STATUS.OUT);
   });
 
-  it('a finished person miss is Out; a partial directory is not confirmed', () => {
-    assert.equal(planNetworkStatus({ directoryFinished: true, carrierHit: false }), STATUS.OUT);
+  it('a finished person miss is Out only when the second source is not required or both sources missed', () => {
+    assert.equal(planNetworkStatus({ directoryFinished: true, carrierHit: false }), STATUS.NOT_CONFIRMED);
+    assert.equal(planNetworkStatus({
+      directoryFinished: true, carrierHit: false, secondSourceNotRequired: true,
+    }), STATUS.OUT);
     assert.equal(planNetworkStatus({
       directoryFinished: true, carrierHit: false, partialDirectory: true,
     }), STATUS.NOT_CONFIRMED);

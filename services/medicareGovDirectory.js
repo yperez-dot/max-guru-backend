@@ -88,8 +88,9 @@ async function mergePartialPdfWithMedicareGov({
 }
 
 /**
- * Complete PDF (Solis): miss is already Out. medicare.gov can still mark a listed
- * plan In; a blocked/skipped check must not turn that Out into ❔.
+ * Complete PDF (Solis): a miss is Out only when medicare.gov was also actually
+ * checked and missed (Yahoska / Mr. Paredes, 2026-12-03). A skipped or blocked
+ * medicare.gov check stays ❔, never ❌.
  */
 async function mergeCompletePdfWithMedicareGov({
   pdf, npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup,
@@ -114,7 +115,49 @@ async function mergeCompletePdfWithMedicareGov({
   if (mgov.checked) {
     return { ...base, bothSourcesMiss: true, source: 'pdf+medicare.gov' };
   }
+  if (mgov.blocked) {
+    return { ...base, medicareGovBlocked: true, source: 'pdf' };
+  }
   return { ...base, source: 'pdf' };
+}
+
+/**
+ * Guest directory miss (UHC / Humana): ❌ only when medicare.gov was also checked
+ * and missed. A skipped check drops outOfNetworkPlans so the cell stays ❔.
+ */
+async function mergeGuestMissWithMedicareGov({
+  guest, npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup, askedIds = [],
+} = {}) {
+  const base = { ...(guest || {}), bothSourcesMiss: false };
+  if (guest && guest.error) return base;
+  if (guest && guest.inNetwork) return { ...base, source: guest.source || 'guest' };
+  const mgov = await lookupCarrierMedicareGovPlans({
+    npi, zip, year, contractPrefix, fetchImpl, medicareGovLookup,
+  });
+  const ids = mgov.listedPlanIds || [];
+  const asked = (askedIds || []).map(cmsId9).filter(Boolean);
+  const prefix = String(contractPrefix || '').toUpperCase();
+  const forAsk = asked.length
+    ? ids.filter((id) => asked.includes(id) || (prefix && id.startsWith(prefix)))
+    : (prefix ? ids.filter((id) => id.startsWith(prefix)) : ids);
+  if (forAsk.length) {
+    return {
+      ...base,
+      inNetwork: true,
+      plans: forAsk,
+      outOfNetworkPlans: [],
+      source: 'medicare.gov',
+      planLevelOnly: true,
+      medicareGovPlanIds: forAsk,
+    };
+  }
+  if (mgov.checked) {
+    return { ...base, bothSourcesMiss: true, source: 'guest+medicare.gov' };
+  }
+  if (mgov.blocked) {
+    return { ...base, outOfNetworkPlans: [], medicareGovBlocked: true, source: guest.source || 'guest' };
+  }
+  return { ...base, outOfNetworkPlans: [], source: guest.source || 'guest' };
 }
 
 module.exports = {
@@ -124,4 +167,5 @@ module.exports = {
   lookupCarrierMedicareGovPlans,
   mergePartialPdfWithMedicareGov,
   mergeCompletePdfWithMedicareGov,
+  mergeGuestMissWithMedicareGov,
 };

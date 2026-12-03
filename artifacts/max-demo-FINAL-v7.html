@@ -1945,7 +1945,10 @@
       const inBlob = (net.plans || []).join(" ");
       const outBlob = (net.outOfNetworkPlans || []).join(" ");
       if (blobHasPlanId(inBlob, plan)) return NETWORK_IN;
-      if (blobHasPlanId(outBlob, plan)) return NETWORK_OUT;
+      if (blobHasPlanId(outBlob, plan)) {
+        const needsSecond = /unitedhealthcare|\buhc\b|solis|humana/i.test(String(net.carrier || ""));
+        if (!needsSecond || net.bothSourcesMiss) return NETWORK_OUT;
+      }
       if (net.locationOon && carrierMatchesPlan(net.carrier, plan)) return NETWORK_OUT;
       if (!carrierMatchesPlan(net.carrier, plan)) continue;
       if (net.status === "pending") {
@@ -1970,6 +1973,9 @@
         if (net.partialList === false || String(net.source || "").toLowerCase() === "findcare") return NETWORK_OUT;
         if (net.bothSourcesMiss) return NETWORK_OUT;
         if (isPartialDirectoryCarrier(net.carrier) || net.partialList) continue;
+        // UHC / Solis / Humana: ❌ only when medicare.gov was also checked
+        // (Mr. Paredes / Yahoska, 2026-12-03). A skipped second source stays Not confirmed.
+        if (/unitedhealthcare|\buhc\b|solis|humana/i.test(String(net.carrier || ""))) continue;
         if (!missIsUnknown) return NETWORK_OUT;
       }
       // Everything else is not an Out: an In for a DIFFERENT plan of the same carrier, a
@@ -4931,18 +4937,26 @@
   function recoveredDoctorsNote(workup) {
     const w = workup || {};
     const names = (Array.isArray(w.recoveredDoctors) ? w.recoveredDoctors : []).filter(Boolean);
-    const unread = (Array.isArray(w.unreadDoctors) ? w.unreadDoctors : []).filter(Boolean);
+    const card = (Array.isArray(w.doctors) ? w.doctors : []).map((d) => String((d && d.name) || "").trim()).filter(Boolean);
+    const onCard = (x) => {
+      const k = String(x || "").toLowerCase().replace(/\bdr\.?\s+/g, "").trim();
+      if (!k) return true;
+      return card.some((n) => {
+        const c = n.toLowerCase().replace(/\bdr\.?\s+/g, "").trim();
+        return c === k || (k.length >= 5 && (c.includes(k) || k.includes(c)));
+      });
+    };
+    // Counts come from the same list the card shows. A first+last name already on the card is not "unreadable".
+    const unread = (Array.isArray(w.unreadDoctors) ? w.unreadDoctors : []).filter((x) => x && !onCard(x));
     const unsure = (Array.isArray(w.unsureDoctors) ? w.unsureDoctors : []).filter(Boolean);
     if (!names.length && !unread.length && !unsure.length) return "";
-    const n = (w.doctors || []).length || names.length;
+    const n = card.length || names.length;
     const lines = [];
     if (names.length) {
       lines.push("Added back " + names.join(", ") + " from the original request (the saved list had dropped " + (names.length === 1 ? "this doctor" : "them") + "). Checking all " + n + " doctors now.");
     }
-    // The original request's doctor count must match what came back (Martha Muraglia, 2026-10-20: 8 typed, 2 kept).
-    const expected = Number(w.expectedDoctorCount) || 0;
-    if (unread.length || (expected && expected > n)) {
-      lines.push("⚠️ The original request named " + (expected || n + unread.length) + " doctors and I could read " + n + "." + (unread.length ? " Couldn't read: " + unread.map((x) => '"' + x + '"').join(", ") + " — type each as first and last name." : ""));
+    if (unread.length) {
+      lines.push("⚠️ The original request named " + (n + unread.length) + " doctors and I could read " + n + ". Couldn't read: " + unread.map((x) => '"' + x + '"').join(", ") + " — type each as first and last name.");
     }
     unsure.forEach((x) => lines.push('Is "' + x + '" a doctor? (yes / no)'));
     return lines.join("\n");
@@ -5017,6 +5031,71 @@
     return { questions: questions, notes: notes };
   }
 
+  /**
+   * One short bubble per distinct note / question (Yahoska / Mr. Paredes, 2026-12-03).
+   * Spelling "Did you mean" lines stay one question bubble; "No exact match" stays one.
+   */
+  function compareFollowUpItems(result, opts) {
+    const { questions, notes } = compareFollowUpLines(result, opts);
+    const items = [];
+    const spelling = questions.filter((q) => /Did you mean/i.test(q));
+    const restQ = questions.filter((q) => !/Did you mean/i.test(q));
+    if (spelling.length) items.push({ type: "question", text: spelling.join("\n") });
+    for (const q of restQ) items.push({ type: "question", text: q });
+    for (const n of notes) {
+      if (/Want this comparison as Excel or PDF/i.test(n) || /Show quantity limits\?/i.test(n)) continue;
+      if (/Continuing from structured facts only/i.test(n)) continue;
+      if (/^The original request named\b/i.test(n)) continue;
+      items.push({ type: "note", text: n });
+    }
+    return items;
+  }
+
+  function splitFollowUpItems(text) {
+    const t = String(text || "").trim();
+    if (!t) return [];
+    const chunks = [];
+    let buf = [];
+    const flush = () => { if (buf.length) { chunks.push(buf.join("\n")); buf = []; } };
+    t.split("\n").forEach((ln) => {
+      const s = ln.trim();
+      if (!s) { flush(); return; }
+      if (/Want this comparison as Excel or PDF/i.test(s) || /Show quantity limits\?/i.test(s) || /Continuing from structured facts only/i.test(s)) return;
+      if (/^The original request named\b/i.test(s)) return;
+      if (/^No exact match for:/i.test(s) || /^Did you mean/i.test(s) || /^Confirm the doctor match/i.test(s)) {
+        flush();
+        buf.push(s);
+        return;
+      }
+      if (buf.length && (/^•/.test(s) || /^Reply /i.test(s))) { buf.push(s); return; }
+      flush();
+      chunks.push(s);
+    });
+    flush();
+    const seen = {};
+    return chunks.filter((c) => {
+      const k = c.toLowerCase().slice(0, 80);
+      if (seen[k]) return false;
+      seen[k] = true;
+      return true;
+    }).map((c) => ({
+      type: (/\?\s*$/.test(c) || /^No exact match/i.test(c) || /^Did you mean/i.test(c) || /^Confirm the doctor match/i.test(c) || /want me to\??\s*$/i.test(c)) ? "question" : "note",
+      text: c,
+    }));
+  }
+
+  function followUpChatMessages(fu, time) {
+    const mk = (text) => ({ role: "assistant", content: text, time: time, followUpOf: true });
+    if (!fu) return [];
+    if (typeof fu === "object" && Array.isArray(fu.items) && fu.items.length) {
+      return fu.items.map((it) => mk(it.text || it));
+    }
+    const raw = typeof fu === "string" ? fu : (fu && fu.text);
+    if (!raw || !String(raw).trim()) return [];
+    const items = splitFollowUpItems(raw);
+    return items.length ? items.map((it) => mk(it.text)) : [mk(String(raw).trim())];
+  }
+
   /** The card's "Plans:" line: the grid's columns once it ran, else what she typed. */
   function comparePlansLine(result, typedPlans) {
     const r = result && typeof result === "object" ? result : {};
@@ -5072,11 +5151,13 @@
     if (isFullClientList(t)) return true;
     const zip = /\b3[0-4]\d{3}\b/.test(t);
     const named = /^\s*[A-Z][a-z]+(?:\s+(?:and|&)\s+[A-Z][a-z]+)?\s+[A-Z][A-Za-z'-]+/.test(t);
+    // "Mr. Paredes, 33126, …" — a dotted title is the lead, not a missing first name.
+    const titledLead = /^\s*(?:(?:mr|mrs|ms|miss)\.?\s+)+(?:and\s+(?:(?:mr|mrs|ms)\.?\s+)?)?[A-Z][A-Za-z'-]+/i.test(t);
     const docs = (t.match(/\b(?:dr|dra|doctor|doctora)\b\.?\s+[A-Za-z]/gi) || []).length >= 2
       || /\b(?:doctors?|providers?)\s*:/i.test(t);
     const extras = /\b(?:meds?|medications?|rx)\s*:/i.test(t) || /\b[HR]\d{4}-\d{1,3}/i.test(t)
       || /\bgiveback\b/i.test(t) || /\b(?:meds?|medications?)\b/i.test(t);
-    return Boolean(zip && named && docs && extras);
+    return Boolean(zip && (named || titledLead) && docs && extras);
   }
 
   // The client's ZIP from her newest message that states one ("Ana Ruiz, 33196" / "ZIP 33196") — never a doctor's
@@ -5097,14 +5178,24 @@
     return "";
   }
 
+  function zipStatedIn(text) {
+    const t = String(text || "");
+    const labeled = t.match(/\bzip(?:\s*code)?\s*:?\s*(\d{5})\b/i);
+    if (labeled) return labeled[1];
+    const lead = t.split("\n")[0].match(/^[^\d\n]{2,80}?[,;\s]\s*(\d{5})\b/);
+    return (lead && lead[1]) || "";
+  }
+
   // "ZIP 33196 (latest) — the original request said 33156" on the loaded-workup card.
+  // The newest explicit user ZIP (latestQuery, then the saved zip) is what "latest" means — never an older saved value.
   function workupZipLine(workup) {
     const w = workup && typeof workup === "object" ? workup : {};
-    if (!w.zip) return "";
-    const county = gridCountyForZip(w.zip) || w.county || "";
-    const orig = String(w.originalQuery || "").match(/^[^\n]{0,120}?\b(\d{5})\b/);
-    const was = orig && orig[1] !== w.zip ? " — latest; the original request said " + orig[1] : "";
-    return "ZIP " + w.zip + (county ? " (" + county + ")" : "") + was;
+    const newest = zipStatedIn(w.latestQuery) || w.zip || "";
+    if (!newest) return "";
+    const county = gridCountyForZip(newest) || w.county || "";
+    const orig = zipStatedIn(w.originalQuery);
+    const was = orig && orig !== newest ? " — latest; the original request said " + orig : "";
+    return "ZIP " + newest + (county ? " (" + county + ")" : "") + was;
   }
 
   /** Same person? First names must agree. "Maya Ortega" never matches "Jordan Hale" or a spouse lead. */
@@ -5231,6 +5322,9 @@
     firstUserQuery,
     originalQueryIsLong,
     compareFollowUpLines,
+    compareFollowUpItems,
+    splitFollowUpItems,
+    followUpChatMessages,
     comparePlansLine,
     pastePlanSet,
     isFullClientList,
@@ -8120,7 +8214,7 @@ async function askGuru(conversationHistory, opts) {
       // The server re-ran every saved doctor with her corrections / removals: that list is the workup's doctors now.
       doctorList: data.doctorList && data.doctorList.final && Array.isArray(data.doctorList.doctors) ? data.doctorList : null,
       // Notes / warnings / questions after the grid: their own chat bubble (Yahoska, 2026-10-17).
-      followUp: data.followUp && typeof data.followUp.text === "string" && data.followUp.text.trim() ? data.followUp.text.trim() : null,
+      followUp: data.followUp && typeof data.followUp === "object" ? data.followUp : null,
       // Cells that ran out of time are being re-checked on the server: the page polls and posts the updated table.
       recheck: data.recheck && typeof data.recheck.id === "string" ? data.recheck : null,
     };
@@ -8421,16 +8515,31 @@ function CompareResult({ result, onExport }) {
 // card (Yahoska, 2026-10-17 — Edward Kennedy's "Answer these first" box sat above his grid).
 function CompareFollowUp({ result, askedEligibility }) {
   if (!result) return null;
-  const { questions, notes } = window.MaxClientWorkups.compareFollowUpLines(result, askedEligibility ? { skipQuestion: ELIGIBILITY_Q_RE } : {});
-  if (!questions.length && !notes.length) return null;
-  return (
-    <div data-testid="compare-follow-up" className="max-fade" style={{ display: "flex", justifyContent: "flex-start", gap: 8, marginBottom: 10 }}>
-      <Avatar size={30} />
-      <div style={{ maxWidth: "78%", padding: "10px 14px", borderRadius: 16, borderTopLeftRadius: 4, background: "rgba(255,255,255,0.95)", border: "1px solid var(--line)", fontSize: 13.5, lineHeight: 1.45, color: "var(--ink)" }}>
-        {questions.map((q, i) => <div key={"q" + i} style={{ marginTop: i ? 4 : 0, whiteSpace: "pre-line" }}>{questions.length > 1 ? (i + 1) + ". " : ""}{q}</div>)}
-        {notes.map((n, i) => <div key={"n" + i} style={{ marginTop: (questions.length || i) ? 6 : 0, fontSize: 12.5, color: "#92400e", whiteSpace: "pre-line" }}>{n}</div>)}
+  const items = typeof window.MaxClientWorkups.compareFollowUpItems === "function"
+    ? window.MaxClientWorkups.compareFollowUpItems(result, askedEligibility ? { skipQuestion: ELIGIBILITY_Q_RE } : {})
+    : [];
+  if (!items.length) {
+    const { questions, notes } = window.MaxClientWorkups.compareFollowUpLines(result, askedEligibility ? { skipQuestion: ELIGIBILITY_Q_RE } : {});
+    if (!questions.length && !notes.length) return null;
+    return (
+      <div data-testid="compare-follow-up" className="max-fade" style={{ display: "flex", justifyContent: "flex-start", gap: 8, marginBottom: 10 }}>
+        <Avatar size={30} />
+        <div style={{ maxWidth: "78%", padding: "10px 14px", borderRadius: 16, borderTopLeftRadius: 4, background: "rgba(255,255,255,0.95)", border: "1px solid var(--line)", fontSize: 13.5, lineHeight: 1.45, color: "var(--ink)" }}>
+          {questions.map((q, i) => <div key={"q" + i} style={{ marginTop: i ? 4 : 0, whiteSpace: "pre-line" }}>{questions.length > 1 ? (i + 1) + ". " : ""}{q}</div>)}
+          {notes.map((n, i) => <div key={"n" + i} style={{ marginTop: (questions.length || i) ? 6 : 0, fontSize: 12.5, color: "#92400e", whiteSpace: "pre-line" }}>{n}</div>)}
+        </div>
       </div>
-    </div>
+    );
+  }
+  return (
+    <>
+      {items.map((it, i) => (
+        <div key={"fu-" + i} data-testid="compare-follow-up" className="max-fade" style={{ display: "flex", justifyContent: "flex-start", gap: 8, marginBottom: 10 }}>
+          <Avatar size={30} />
+          <div style={{ maxWidth: "78%", padding: "10px 14px", borderRadius: 16, borderTopLeftRadius: 4, background: "rgba(255,255,255,0.95)", border: "1px solid var(--line)", fontSize: it.type === "note" ? 12.5 : 13.5, lineHeight: 1.45, color: it.type === "note" ? "#92400e" : "var(--ink)", whiteSpace: "pre-line" }}>{it.text}</div>
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -9953,7 +10062,7 @@ function App() {
       if (gen !== chatGenRef.current) {
         // She switched tabs while it ran: the reply still lands in the workup that asked (no export / autosave from here).
         const late = [{ role: "assistant", content: result.text, time: nowLabel() }];
-        if (result.followUp) late.push({ role: "assistant", content: result.followUp, time: nowLabel(), followUpOf: true });
+        if (result.followUp) late.push(...(window.MaxClientWorkups.followUpChatMessages(result.followUp, nowLabel())));
         deliverParkedReply(startWorkupId, newHistory, late);
         return;
       }
@@ -10069,7 +10178,8 @@ function App() {
       // The grid is one message; Max's notes and questions follow as a separate bubble right after it.
       if (result.followUp) {
         const at = nextMsgs.indexOf(assistantMsg);
-        if (at >= 0) nextMsgs = [...nextMsgs.slice(0, at + 1), { role: "assistant", content: result.followUp, time: nowLabel(), followUpOf: true }, ...nextMsgs.slice(at + 1)];
+        const extra = window.MaxClientWorkups.followUpChatMessages(result.followUp, nowLabel());
+        if (at >= 0 && extra.length) nextMsgs = [...nextMsgs.slice(0, at + 1), ...extra, ...nextMsgs.slice(at + 1)];
       }
       messagesRef.current = nextMsgs;
       setMessages(nextMsgs);
@@ -10153,7 +10263,7 @@ function App() {
     }
     const parts = W && typeof W.recheckReply === "function" ? W.recheckReply(done) : { grid: done.rendered, followUp: "" };
     const more = [{ role: "assistant", content: parts.grid, time: nowLabel(), recheckOf: id }];
-    if (parts.followUp) more.push({ role: "assistant", content: parts.followUp, time: nowLabel(), followUpOf: true });
+    if (parts.followUp) more.push(...(W.followUpChatMessages ? W.followUpChatMessages(parts.followUp, nowLabel()) : [{ role: "assistant", content: parts.followUp, time: nowLabel(), followUpOf: true }]));
     deliver(more, Array.isArray(done.toolResults) ? done.toolResults : []);
   };
 
@@ -10532,7 +10642,6 @@ function App() {
               <div style={{ maxWidth: "78%", display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
                 <div style={{ padding: "12px 14px", borderRadius: 16, borderTopLeftRadius: 4, background: "rgba(245,243,255,0.95)", color: "var(--ink)", fontSize: 14, lineHeight: 1.45, border: "1px solid var(--line)" }}>
                   <div style={{ fontWeight: 700, marginBottom: 6 }}>Loaded workup{m.workup && m.workup.clientName ? " — " + m.workup.clientName : ""}</div>
-                  <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 8 }}>Continuing from structured facts only — not the old chat. Export still works below.</div>
                   {(() => {
                     // Her ORIGINAL request for this client (saved on the workup; older ones: the New-client paste this
                     // browser kept). None saved → nothing shown.
@@ -10600,19 +10709,12 @@ function App() {
                   </button>
                 ) : (
                 <div className="max-export-scroll" style={{ padding: "12px 14px", borderRadius: 16, borderTopLeftRadius: 4, background: "rgba(255,255,255,0.88)", color: "var(--ink)", fontSize: 14.5, lineHeight: 1.5, border: "1px solid var(--line)", maxWidth: "100%" }}>
-                  <div style={{ marginBottom: 10 }}>Want this comparison as Excel or PDF?</div>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                     {!messages.slice(0, i).some((x) => x && x.role === "user" && String(userMessageText(x.content) || "").trim() === "Show benefits for these plans") &&
                       !(() => { const prev = [...messages.slice(0, i)].reverse().find((x) => x && x.role === "assistant"); return Boolean(prev && window.MaxComparisonExport.hasOpenQuestions(userMessageText(prev.content))); })() && (
                     <button data-testid="show-benefits" onClick={() => send("Show benefits for these plans")}
                       style={{ padding: "8px 14px", borderRadius: 10, border: "1px solid var(--line)", background: "rgba(255,255,255,0.8)", color: "var(--plum)", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "var(--font)" }}>
                       Show benefits
-                    </button>
-                    )}
-                    {m.hasQl && !m.showQl && (
-                    <button data-testid="show-quantity-limits" onClick={() => send("Show quantity limits")}
-                      style={{ padding: "8px 14px", borderRadius: 10, border: "1px solid var(--line)", background: "rgba(255,255,255,0.8)", color: "var(--plum)", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "var(--font)" }}>
-                      Show quantity limits?
                     </button>
                     )}
                     <button data-testid="offer-export-excel" onClick={() => { const exp = window.MaxComparisonExport; void runComparisonExport("excel", typeof exp.historyForExportOffer === "function" ? exp.historyForExportOffer(messagesRef.current, m) : messagesRef.current, m.plans || [], { doctors: m.doctors || [], drugs: m.drugs || [], clientName: m.clientName || "", sobBenefits: m.sobBenefits || {}, toolResults: (m.tableId && exportSnapshotsRef.current[m.tableId]) || sessionToolResultsRef.current, rememberedPlans: m.plans || [], planSetFixed: (m.plans || []).length > 0 }).then(() => setMessages(prev => prev.filter((_,j) => j !== i))); }}

@@ -272,7 +272,7 @@ describe('quantity limits stay hidden until the agent asks', () => {
     const text = N.renderedAnswer(docs, 'ZIP 33322. Meds: meclizine. Compare H5431-021.', { drugs });
     assert.doesNotMatch(text, /Show quantity limits\?/);
     const html = fs.readFileSync(path.join(__dirname, '../artifacts/max-demo-FINAL-v7.html'), 'utf8');
-    assert.match(html, /data-testid="show-quantity-limits"/);
+    assert.doesNotMatch(html, /data-testid="show-quantity-limits"/);
     assert.doesNotMatch(text.split('**Meds**')[1] || '', /QL 30\/30/);
     const accepted = N.renderedAnswer(docs, 'ZIP 33322. Meds: meclizine. Compare H5431-021.\nShow quantity limits.', { drugs });
     assert.match(accepted, /QL 30\/30/);
@@ -436,9 +436,9 @@ describe('UI wires persist + pending ask + visible timeout', () => {
     assert.match(html, /Doctor check timed out — send the request again/);
     assert.match(html, /lookup that never answered/);
   });
-  it('quantity-limit chip and workup persist are wired', () => {
-    assert.match(html, /data-testid="show-quantity-limits"/);
-    assert.match(html, /Show quantity limits\?/);
+  it('quantity-limit chip is gone; workup persist is still wired', () => {
+    assert.doesNotMatch(html, /data-testid="show-quantity-limits"/);
+    assert.doesNotMatch(html, /Show quantity limits\?/);
     assert.match(html, /built\.showQl/);
     assert.match(html, /eligibility: f\.eligibility/);
   });

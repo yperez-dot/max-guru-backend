@@ -4,6 +4,7 @@ const {
   skipLiveMedicareGov,
   mergePartialPdfWithMedicareGov,
   mergeCompletePdfWithMedicareGov,
+  mergeGuestMissWithMedicareGov,
 } = require('./medicareGovDirectory');
 
 describe('medicare.gov second source for carrier directories', () => {
@@ -40,7 +41,7 @@ describe('medicare.gov second source for carrier directories', () => {
     assert.equal(r.medicareGovBlocked, true);
   });
 
-  it('complete PDF miss stays Out-capable even when medicare.gov is skipped', async () => {
+  it('complete PDF miss without medicare.gov is not bothSourcesMiss (cell stays ❔)', async () => {
     const r = await mergeCompletePdfWithMedicareGov({
       pdf: { status: 'checked', inNetwork: false, matches: [] },
       npi: '1174697569',
@@ -63,5 +64,43 @@ describe('medicare.gov second source for carrier directories', () => {
     assert.equal(r.inNetwork, true);
     assert.equal(r.planLevelOnly, true);
     assert.deepEqual(r.plans, ['H0982-007']);
+  });
+
+  it('guest miss + skipped medicare.gov drops outOfNetworkPlans (cell stays ❔)', async () => {
+    const r = await mergeGuestMissWithMedicareGov({
+      guest: { inNetwork: false, plans: [], outOfNetworkPlans: ['UHC MedicareMax (H5420-001)'], source: 'guest' },
+      npi: '1356397020',
+      zip: '33126',
+      contractPrefix: 'H5420',
+      askedIds: ['H5420-001'],
+    });
+    assert.equal(Boolean(r.bothSourcesMiss), false);
+    assert.deepEqual(r.outOfNetworkPlans, []);
+  });
+
+  it('guest miss + medicare.gov miss is bothSourcesMiss', async () => {
+    const r = await mergeGuestMissWithMedicareGov({
+      guest: { inNetwork: false, plans: [], outOfNetworkPlans: ['UHC MedicareMax (H5420-001)'], source: 'guest' },
+      npi: '1356397020',
+      zip: '33126',
+      contractPrefix: 'H5420',
+      askedIds: ['H5420-001'],
+      medicareGovLookup: async () => ({ checked: true, listedPlanIds: [] }),
+    });
+    assert.equal(r.bothSourcesMiss, true);
+  });
+
+  it('guest miss + medicare.gov listing is In at plan level', async () => {
+    const r = await mergeGuestMissWithMedicareGov({
+      guest: { inNetwork: false, plans: [], outOfNetworkPlans: ['UHC MedicareMax (H5420-001)'], source: 'guest' },
+      npi: '1235136151',
+      zip: '33126',
+      contractPrefix: 'H5420',
+      askedIds: ['H5420-001'],
+      medicareGovLookup: async () => ({ checked: true, listedPlanIds: ['H5420-001'] }),
+    });
+    assert.equal(r.inNetwork, true);
+    assert.equal(r.planLevelOnly, true);
+    assert.deepEqual(r.outOfNetworkPlans, []);
   });
 });

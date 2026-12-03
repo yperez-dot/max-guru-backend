@@ -1,0 +1,279 @@
+// Golden: Yahoska, 2026-12-03. Exact first paste for Mr. Paredes (newlines as shown).
+// Bugs: (1) intake card listed 5 doctors but a warning said "named 9, could read 6, couldn't
+// read" the 3 misspelled first+last names already on the card; (2) ZIP 33126 lost to a saved
+// 33156 shown as "latest"; (3) Diatalezen / Troujeo dropped instead of a "did you mean".
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const C = require('./compareJobs');
+const W = require('./workups');
+const CW = require('../artifacts/client-workups.js');
+const D = require('./drugNames');
+
+const PASTE = [
+  'Mr. Paredes, 33126, UHC MedicareMax FL-0028 H5420-001, Dr. Sergio GarciaDr. Julio Pita',
+  'Dr. Raul Mitriani',
+  'Dr. Alessandro Vila',
+  'Dr. Mark Dylweski, meds: metoprolol',
+  'Eliquis',
+  'Diatalezen',
+  'Losartan',
+  'Troujeo',
+].join('\n');
+
+const FIVE = ['Sergio Garcia', 'Julio Pita', 'Raul Mitriani', 'Alessandro Vila', 'Mark Dylweski'];
+const MEDS = ['metoprolol', 'Eliquis', 'Diatalezen', 'Losartan', 'Troujeo'];
+
+test('exact Paredes paste: 5 doctors, ZIP 33126, 5 meds, no unreadable warning', () => {
+  const f = C.parseCompareAsk(PASTE);
+  assert.equal(f.clientName, 'Mr. Paredes');
+  assert.equal(f.zip, '33126');
+  assert.deepEqual(f.doctors.map((d) => d.name), FIVE);
+  assert.equal(f.doctorCount, 5);
+  assert.deepEqual(f.unreadDoctors, []);
+  assert.ok(!f.doctors.some((d) => /MedicareMax|H5420|GarciaDr/i.test(d.name)), 'plan name and glued GarciaDr are not doctors');
+  assert.deepEqual(f.meds, MEDS);
+  assert.deepEqual(f.plans, ['H5420-001']);
+
+  assert.deepEqual(C.titledDoctorNames(PASTE), FIVE);
+  assert.equal(C.splitGluedDoctorTitles('GarciaDr. Julio Pita'), 'Garcia Dr. Julio Pita');
+
+  const recovered = W.withRecoveredDoctors({
+    clientName: 'Mr. Paredes',
+    zip: '33126',
+    originalQuery: PASTE,
+    doctors: FIVE.map((name) => ({ name })),
+  });
+  assert.deepEqual(recovered.doctors.map((d) => d.name), FIVE);
+  assert.equal(recovered.expectedDoctorCount, undefined);
+  const note = CW.recoveredDoctorsNote(recovered);
+  assert.doesNotMatch(note, /Couldn't read/);
+  assert.doesNotMatch(note, /named \d+ doctors/);
+  assert.equal(CW.isFullClientRequest(PASTE), true);
+});
+
+test('warning counts come from the card list; misspelled first+last names on the card are not unreadable', () => {
+  const note = CW.recoveredDoctorsNote({
+    doctors: FIVE.map((name) => ({ name })),
+    unreadDoctors: ['Raul Mitriani', 'Alessandro Vila', 'Mark Dylweski'],
+    expectedDoctorCount: 9,
+  });
+  assert.equal(note, '');
+});
+
+test('newest explicit ZIP 33126 wins over a saved 33156; the card does not call 33156 latest', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'max-paredes-zip-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new W.WorkupStore({ filePath: path.join(dir, 'w.json') });
+  const owner = 'agent@example.com';
+  const prior = store.upsert(owner, {
+    clientName: 'Elena Sample',
+    zip: '33156',
+    originalQuery: 'Elena Sample, 33156, Dr. Kaitlin Ross, meds: metformin',
+    plans: [{ planId: 'H5420-014' }],
+    doctors: [{ name: 'Kaitlin Ross' }],
+    medications: [{ name: 'metformin' }],
+  });
+  const saved = store.upsert(owner, {
+    id: prior.id,
+    clientName: 'Elena Sample',
+    zip: '33156',
+    latestQuery: PASTE,
+    doctors: FIVE.map((name) => ({ name })),
+    medications: MEDS.map((name) => ({ name })),
+    plans: [{ planId: 'H5420-001' }],
+  });
+  assert.equal(saved.zip, '33126');
+  const line = CW.workupZipLine(saved);
+  assert.match(line, /ZIP 33126/);
+  assert.doesNotMatch(line, /latest; the original request said 33126/);
+  assert.match(line, /original request said 33156/);
+});
+
+test('Diatalezen and Troujeo stay on the list as a did-you-mean, never dropped', async () => {
+  D._nameCache.clear();
+  const diat = await D.resolveDrugName('Diatalezen', async () => ({ ok: true, async text() { return '{}'; } }));
+  assert.equal(diat.status, 'ambiguous');
+  assert.equal(diat.suggestion, 'diltiazem');
+  assert.equal(diat.input, 'Diatalezen');
+  const trou = await D.resolveDrugName('Troujeo', async () => ({ ok: true, async text() { return '{}'; } }));
+  assert.equal(trou.status, 'ambiguous');
+  assert.equal(trou.suggestion, 'toujeo');
+  const f = C.parseCompareAsk(PASTE);
+  assert.ok(f.meds.includes('Diatalezen') && f.meds.includes('Troujeo'));
+});
+
+const N = require('./doctorPlanNarrow');
+const { selectNpiRecords } = require('./npiRegistry');
+const { planNetworkStatus, STATUS } = require('./networkStatus');
+const DE = require('./doctorEntries');
+const HTML = fs.readFileSync(path.join(__dirname, '../artifacts/max-demo-FINAL-v7.html'), 'utf8');
+
+const MAP_REPLY = 'Raul Mitriani = Dr. Raul Mitrani, MD (Internal Medicine, Clinical Cardiac Electrophysiology, Miami, NPI 1356397020), Mark Dylewski= Mark Richard Dylewski, MD (Thoracic Surgery, Pinecrest, NPI 1235136151),';
+
+test('lead plan ID is the current plan, never a doctor row', (t) => {
+  const f = C.parseCompareAsk(PASTE);
+  assert.deepEqual(f.currentPlans, ['H5420-001']);
+  assert.ok(!f.doctors.some((d) => /MedicareMax|H5420|Uhc /i.test(d.name)));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'max-paredes-plan-doc-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new W.WorkupStore({ filePath: path.join(dir, 'w.json') });
+  const saved = store.upsert('agent@example.com', {
+    clientName: 'Mr. Paredes',
+    zip: '33126',
+    doctors: [{ name: 'Uhc MedicareMax Fl-0028 H5420-001' }, { name: 'Sergio Garcia' }],
+    plans: [{ planId: 'H5420-001' }],
+  });
+  assert.ok(!saved.doctors.some((d) => /MedicareMax|H5420/i.test(d.name)));
+  assert.ok(saved.doctors.some((d) => d.name === 'Sergio Garcia'));
+  const corrections = N.doctorEqualsCorrections(MAP_REPLY);
+  assert.ok(corrections.some((c) => /Mitrani/i.test(c.name) && c.npi === '1356397020'));
+  assert.ok(corrections.some((c) => /Dylewski/i.test(c.name) && c.npi === '1235136151'));
+  assert.ok(!corrections.some((c) => /MedicareMax|H5420/i.test(c.name)));
+  const msgs = [
+    { role: 'user', content: PASTE },
+    { role: 'assistant', content: '| Doctor | H5420-001 |\n| Sergio Garcia | ❔ |' },
+    { role: 'user', content: MAP_REPLY },
+  ];
+  const fu = N.comparisonFollowUp(msgs);
+  assert.ok(fu && fu.doctors);
+  assert.ok(!fu.doctors.some((n) => /MedicareMax|H5420/i.test(n)));
+  assert.equal(fu.doctors.length, 5);
+  assert.ok(fu.doctors.some((n) => /Mitrani/i.test(n)));
+  assert.ok(fu.doctors.some((n) => /Vila/i.test(n)));
+  assert.ok(fu.npis && fu.npis[fu.doctors.find((n) => /Mitrani/i.test(n))] === '1356397020');
+});
+
+test('Alessandro Vila is not silently swapped for Raul Ivan Vila the pathologist', () => {
+  const raul = {
+    number: '1467535112',
+    enumeration_type: 'NPI-1',
+    basic: { first_name: 'RAUL', middle_name: 'IVAN', last_name: 'VILA', credential: 'M.D.' },
+    taxonomies: [{ desc: 'Anatomic Pathology', primary: true, code: '207ZP0102X' }],
+    addresses: [{ address_purpose: 'LOCATION', city: 'MIAMI', state: 'FL', postal_code: '331260000' }],
+  };
+  const sel = selectNpiRecords([raul], 'Alessandro Vila', '33126');
+  assert.deepEqual(sel.pick, []);
+  assert.ok(sel.ask.length >= 1);
+  assert.equal(sel.ask[0].npi, '1467535112');
+  assert.equal(sel.ask[0].sameName, false);
+});
+
+test('❌ is only Out when both the carrier directory and medicare.gov missed', () => {
+  const uhcMiss = {
+    directoryFinished: true,
+    carrierHit: false,
+    planListedOut: true,
+    secondSourceNotRequired: false,
+  };
+  assert.equal(planNetworkStatus(uhcMiss), STATUS.NOT_CONFIRMED);
+  assert.equal(planNetworkStatus({ ...uhcMiss, bothSourcesMiss: true }), STATUS.OUT);
+  const cols = N.namedPlanColumns(
+    [{ planId: 'H5420-001', name: 'UHC MedicareMax (H5420-001)' }],
+    [],
+    [{
+      requestedName: 'Raul Mitrani',
+      doctorName: 'RAUL MITRANI',
+      npi: '1356397020',
+      status: 'done',
+      inNetworkPlans: [],
+      outOfNetworkPlans: ['UHC MedicareMax (H5420-001)'],
+      networks: [{
+        carrier: 'UnitedHealthcare',
+        inNetwork: false,
+        status: 'checked',
+        outOfNetworkPlans: ['H5420-001'],
+        bothSourcesMiss: false,
+      }],
+    }],
+  );
+  assert.ok(cols[0].notConfirmed.includes('Raul Mitrani') || cols[0].unknown.includes('Raul Mitrani'));
+  assert.ok(!cols[0].out.includes('Raul Mitrani'));
+  const outCols = N.namedPlanColumns(
+    [{ planId: 'H5420-001', name: 'UHC MedicareMax (H5420-001)' }],
+    [],
+    [{
+      requestedName: 'Raul Mitrani',
+      doctorName: 'RAUL MITRANI',
+      npi: '1356397020',
+      status: 'done',
+      inNetworkPlans: [],
+      outOfNetworkPlans: ['UHC MedicareMax (H5420-001)'],
+      networks: [{
+        carrier: 'UnitedHealthcare',
+        inNetwork: false,
+        status: 'checked',
+        outOfNetworkPlans: ['H5420-001'],
+        bothSourcesMiss: true,
+      }],
+    }],
+  );
+  assert.ok(outCols[0].out.includes('Raul Mitrani'));
+});
+
+test('Diatalezen gets a did-you-mean; resolved Troujeo is not re-asked', () => {
+  const qs = N.drugSpellingQuestions([
+    { drugName: 'Diatalezen', inputName: 'Diatalezen', nameCheck: { status: 'ambiguous', input: 'Diatalezen', suggestion: 'diltiazem' } },
+    { drugName: 'Toujeo', inputName: 'Troujeo', nameCorrection: { from: 'Troujeo', to: 'Toujeo' } },
+  ], PASTE);
+  assert.ok(qs.some((q) => /diltiazem/i.test(q) && /Diatalezen/i.test(q)));
+  assert.ok(!qs.some((q) => /Toujeo|Troujeo/i.test(q)));
+});
+
+test('metoprolol 100 mg drops the strength warning', () => {
+  const drugs = [{
+    drugName: 'metoprolol',
+    inputName: 'metoprolol',
+    byPlanId: {
+      'H5420-001': {
+        verified: true,
+        coverage: 'covered',
+        strengths: [
+          { verified: true, coverage: 'covered', tier: '2', costShare: '$0' },
+          { verified: true, coverage: 'covered', tier: '3', costShare: '$47' },
+        ],
+      },
+    },
+  }];
+  assert.ok(N.strengthNotes(drugs, ['H5420-001']).some((l) => /metoprolol/i.test(l)));
+  assert.equal(N.strengthNotes(drugs, ['H5420-001'], { askText: 'metoprolol 100 mg' }).length, 0);
+});
+
+test('follow-up notes split into separate items; no Excel/PDF prompt or loaded-workup sub-line', () => {
+  const blob = [
+    'Could not verify 1 plan (most doctors unchecked): H5420-001.',
+    'Over half the doctors are still unchecked on at least one plan.',
+    '⚠️ Eliquis (an anticoagulant/antiplatelet) → possible cardiovascular condition. Possible C-SNP eligibility — agent must confirm diagnosis.',
+    'Ranking left out Alessandro Vila (not confirmed yet). Confirm the doctor and I\'ll re-check every plan in the table and re-rank.',
+    'Julio Pita is not in network on 3 of 3 checked plans — not "not confirmed on all of them". I can search other 2027 plans where they ARE in network — want me to?',
+    'Want this comparison as Excel or PDF?',
+    'Show quantity limits?',
+    'Continuing from structured facts only — not the old chat. Export still works below.',
+  ].join('\n');
+  const items = N.splitFollowUpItems(blob);
+  assert.equal(items.length, 5);
+  assert.ok(items.every((it) => !/Want this comparison|Show quantity limits|Continuing from structured facts/i.test(it.text)));
+  const card = CW.compareFollowUpItems({
+    questions: ['Did you mean **diltiazem** for "Diatalezen"?', 'No exact match for:\n• "Alessandro Vila" — closest: Alessandro Villa (Dentist)'],
+    flags: [
+      'Could not verify 1 plan (most doctors unchecked): H5420-001.',
+      'Ranking left out Alessandro Vila (not confirmed yet). Confirm the doctor and I\'ll re-check every plan in the table and re-rank.',
+    ],
+    couldNotVerify: { count: 1, plans: [{ planId: 'H5420-001' }] },
+    planIds: ['H5420-001'],
+  });
+  assert.ok(card.length >= 3);
+  assert.equal(card.filter((it) => it.type === 'question').length, 2);
+  assert.doesNotMatch(HTML, /Want this comparison as Excel or PDF\?/);
+  assert.doesNotMatch(HTML, /Show quantity limits\?/);
+  assert.doesNotMatch(HTML, />Continuing from structured facts only/);
+  assert.match(HTML, /compareFollowUpItems/);
+  assert.match(HTML, /followUpChatMessages/);
+});
+
+test('inner title split does not cut on the word Doctor (Coral Eyes)', () => {
+  const parts = DE.splitInnerDoctorTitles('Coral Eyes (no Doctor Named on file)');
+  assert.equal(parts.length, 1);
+});

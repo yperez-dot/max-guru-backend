@@ -87,6 +87,11 @@ function slimDoctors(doctors, plans) {
     if (!d || typeof d !== 'object') continue;
     const name = clip(d.name || d.doctor || '', 80);
     if (!name) continue;
+    // A plan / carrier marketing name is never a doctor row (Mr. Paredes / Yahoska, 2026-12-03:
+    // "Uhc MedicareMax Fl-0028 H5420-001" was saved as ❔ in every plan).
+    try { if (require('./comparisonRules').isPlanOrCarrierName(name)) continue; } catch (_) {
+      if (/\b[HR]\d{4}-\d{3}/i.test(name) || /medicaremax/i.test(name)) continue;
+    }
     const byPlanId = {};
     const map = d.byPlanId || d.statusByPlanId || {};
     if (map && typeof map === 'object' && !Array.isArray(map)) {
@@ -411,7 +416,7 @@ function mergeMedications(existing, incoming) {
 
 /** Doctors / meds / named plans the request itself named — used so a thin save cannot drop them. */
 function requestedFactsFromQuery(query) {
-  const empty = { doctors: [], medications: [], plans: [], currentPlans: [], wantsAlternatives: false };
+  const empty = { doctors: [], medications: [], plans: [], currentPlans: [], wantsAlternatives: false, zip: '' };
   if (!query || !String(query).trim()) return empty;
   let ask;
   try {
@@ -432,6 +437,7 @@ function requestedFactsFromQuery(query) {
     plans: planIds.map((planId) => slimPlan({ planId })).filter(Boolean),
     currentPlans: (ask.currentPlans || []).slice(0, 3),
     wantsAlternatives: Boolean(ask.wantsAlternatives),
+    zip: String(ask.zip || '').replace(/\D/g, '').slice(0, 5),
   };
 }
 
@@ -609,7 +615,16 @@ function withRecoveredDoctors(workup0) {
   // The request's doctors the parser could not read, or could not tell were doctors: listed / asked, never dropped
   // silently (Martha Muraglia, 2026-10-20: 8 typed, 2 recovered, nothing said about the other 6).
   const notes = {};
-  if ((ask.unreadDoctors || []).length) notes.unreadDoctors = ask.unreadDoctors.slice(0, MAX_DOCTORS);
+  const { fuzzySameDoctor } = require('./loadedWorkup');
+  const DN = require('../artifacts/doctor-name.js');
+  const same = (a, b) => DN.sameDoctorName(a, b) || fuzzySameDoctor(a, b) || fuzzySameDoctor(b, a);
+  const onList = (name, list) => (list || []).some((d) => d && same(d.name || '', name));
+  // Unread names that already made the card (or are first+last names) are not unreadable.
+  const unreadLeft = (ask.unreadDoctors || []).filter((name) => name
+    && DN.plainWords(name).length < 2
+    && !onList(name, parsed)
+    && !onList(name, workup.doctors || []));
+  if (unreadLeft.length) notes.unreadDoctors = unreadLeft.slice(0, MAX_DOCTORS);
   if ((ask.unsureDoctors || []).length) notes.unsureDoctors = ask.unsureDoctors.slice(0, MAX_DOCTORS);
   const expected = Math.max(Number(ask.doctorCount) || 0, parsed.length);
   const withNotes = (w) => {
@@ -618,9 +633,6 @@ function withRecoveredDoctors(workup0) {
     return expected > have ? { ...out, expectedDoctorCount: expected } : out;
   };
   if (!parsed.length || parsed.length <= saved.length) return withNotes(workup);
-  const { fuzzySameDoctor } = require('./loadedWorkup');
-  const DN = require('../artifacts/doctor-name.js');
-  const same = (a, b) => DN.sameDoctorName(a, b) || fuzzySameDoctor(a, b) || fuzzySameDoctor(b, a);
   const everSaved = [saved, ...(workup.history || []).map((h) => (h && h.doctors) || [])].flat();
   const missing = parsed.filter((d) => d && d.name
     && !everSaved.some((x) => x && ((d.npi && x.npi === d.npi) || same(x.name || '', d.name))));
@@ -876,10 +888,12 @@ class WorkupStore {
       // On a saved workup the client name is fixed: only Rename changes it (Gerry Cabrera, 2026-10-19).
       clientName: nameLocked || prev.clientName ? prev.clientName : (body.clientName || ''),
       nameLocked,
-      zip: body.zip || prev.zip || '',
+      // Newest explicit ZIP in the request she just typed wins over a saved/default ZIP (Yahoska, 2026-12-03:
+      // Mr. Paredes paste said 33126, the card kept a prior 33156).
+      zip: requested.zip || body.zip || prev.zip || '',
       // The ZIP decides the county: a save whose county was guessed from a plan row ("Miami-Dade" for Humana Choice,
       // which runs in both counties) never moves a 33323 client out of Broward (Martha Muraglia, 2026-10-20).
-      county: zipCounty(body.zip || prev.zip) || body.county || prev.county || '',
+      county: zipCounty(requested.zip || body.zip || prev.zip) || body.county || prev.county || '',
       contacts: body.contacts || prev.contacts || '',
       plans,
       planIds: plans.map((p) => p.planId),

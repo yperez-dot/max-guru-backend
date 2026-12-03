@@ -1524,7 +1524,7 @@ describe('UHC verified In network stays on H5420-001', () => {
     const missLookups = priorIn.map((d) => ({
       doctorName: d.name,
       networks: [
-        { carrier: 'Humana', inNetwork: false, plans: [], outOfNetworkPlans: ['Humana Gold Plus (H1036-054C)'], status: 'checked' },
+        { carrier: 'Humana', inNetwork: false, plans: [], outOfNetworkPlans: ['Humana Gold Plus (H1036-054C)'], status: 'checked', bothSourcesMiss: true },
         { carrier: 'Doctors HealthCare Plans', inNetwork: true },
         { carrier: 'UnitedHealthcare', inNetwork: false, plans: [], outOfNetworkPlans: [], status: 'checked', error: null },
       ],
@@ -1557,7 +1557,7 @@ Earlier: all four In network on UHC H5420-001.
       {
         doctorName: 'WILLIAM B TRATTLER MD',
         networks: [
-          { carrier: 'Humana', inNetwork: false, outOfNetworkPlans: ['Humana Gold Plus (H1036-054C)'] },
+          { carrier: 'Humana', inNetwork: false, outOfNetworkPlans: ['Humana Gold Plus (H1036-054C)'], bothSourcesMiss: true },
           { carrier: 'Doctors HealthCare Plans', inNetwork: true },
           { carrier: 'UnitedHealthcare', inNetwork: true, plans: ['UHC MedicareMax FL-0028 (H5420-001)'], status: 'in_network' },
         ],
@@ -1733,13 +1733,14 @@ Earlier: all four In network on UHC H5420-001.
       assert.ok(clinic.statuses.every((x) => x !== 'Not in network (not listed)'));
     });
 
-    it('Solis: a name-index listing is In; a checked miss is Out; no check stays Not confirmed', () => {
+    it('Solis: a name-index listing is In; a miss is Out only when medicare.gov also missed', () => {
       const plans = loadPlans().filter((p) => /^H0982-016/.test(String(p.planId || p.id || '').toUpperCase()));
       assert.equal(plans.length, 1);
-      const run = (inNetwork, status) => exp.doctorsFromProviderLookups([{ doctorName: 'Eduardo Krajewski', networks: [{ carrier: 'Solis Health Plans', inNetwork, status }] }], plans)[0].statuses[0];
-      assert.notEqual(run(true, 'checked'), 'Not in network (not listed)');
-      assert.equal(run(false, 'checked'), 'Not in network (not listed)');
-      assert.notEqual(run(false, 'failed'), 'Not in network (not listed)');
+      const run = (net) => exp.doctorsFromProviderLookups([{ doctorName: 'Eduardo Krajewski', networks: [{ carrier: 'Solis Health Plans', ...net }] }], plans)[0].statuses[0];
+      assert.notEqual(run({ inNetwork: true, status: 'checked' }), 'Not in network (not listed)');
+      assert.notEqual(run({ inNetwork: false, status: 'checked' }), 'Not in network (not listed)');
+      assert.equal(run({ inNetwork: false, status: 'checked', bothSourcesMiss: true }), 'Not in network (not listed)');
+      assert.notEqual(run({ inNetwork: false, status: 'failed' }), 'Not in network (not listed)');
     });
 
     it('a clinic the agent says is out of network stays Out of network', () => {

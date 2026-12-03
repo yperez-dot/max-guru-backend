@@ -258,7 +258,11 @@ describe('lookup_provider_network batch (Padron 8 doctors)', () => {
 describe('Padron narrowing constraints + grid', () => {
   const n = require('./doctorPlanNarrow');
   const ask = 'Maria & Gaspar Padron, ZIP 33332. Current plan H5420-014 terminating 2027. No Medicaid. HMO ok. Skip R0759-001 (non-commissionable). David Shenassa (must-keep). Meds: metformin';
-  const mk = (nm, pl, out = []) => ({ requestedName: nm, doctorName: `${nm.toUpperCase()} M.D.`, status: 'done', carriersIn: ['UHC'], inNetworkPlans: pl, outOfNetworkPlans: out });
+  const mk = (nm, pl, out = []) => ({
+    requestedName: nm, doctorName: `${nm.toUpperCase()} M.D.`, status: 'done', carriersIn: ['UHC'],
+    inNetworkPlans: pl, outOfNetworkPlans: out,
+    networks: out.length ? [{ carrier: 'Humana', inNetwork: false, status: 'checked', bothSourcesMiss: true, outOfNetworkPlans: out }] : [],
+  });
   const P = 'AARP Medicare Advantage from UHC FL-0031 (Regional PPO) (R0759-001)';
   const D = 'UHC Dual Complete FL-Q1 (PPO D-SNP) (H1889-002)';
   const H = 'UHC Preferred Medicare Advantage FL-0002 (HMO) (H1045-005)';
@@ -283,7 +287,13 @@ describe('named plans become the columns', () => {
   const n = require('./doctorPlanNarrow');
   it('uses the 3 plans she named, not Max\'s own top 3', () => {
     const ask = 'Maria & Gaspar Padron, ZIP 33332. Current plan H5420-014 terminating 2027. No Medicaid. Meds: metformin. Compare Humana Gold Plus H1036-065C, Aetna Medicare Select H1609-018, Devoted C-SNP Enhanced H1290-073 — every doctor In/Out and the meds.';
-    const doc = { requestedName: 'Howard Bush', doctorName: 'HOWARD BUSH M.D.', status: 'done', carriersIn: ['Devoted Health', 'Aetna Medicare', 'UnitedHealthcare'], inNetworkPlans: ['AARP Medicare Advantage from UHC FL-0031 (Regional PPO) (R0759-001)'], outOfNetworkPlans: ['Humana Gold Plus (H1036-065C)'] };
+    const doc = {
+      requestedName: 'Howard Bush', doctorName: 'HOWARD BUSH M.D.', status: 'done',
+      carriersIn: ['Devoted Health', 'Aetna Medicare', 'UnitedHealthcare'],
+      inNetworkPlans: ['AARP Medicare Advantage from UHC FL-0031 (Regional PPO) (R0759-001)'],
+      outOfNetworkPlans: ['Humana Gold Plus (H1036-065C)'],
+      networks: [{ carrier: 'Humana', inNetwork: false, status: 'checked', bothSourcesMiss: true, outOfNetworkPlans: ['H1036-065C'] }],
+    };
     const text = n.fallbackAnswer([doc], ask);
     assert.match(text, /\| Doctor \| Humana Gold Plus · H1036-065C \| Aetna Medicare Select · H1609-018 \| Devoted C-SNP Enhanced · H1290-073 \|/);
     assert.match(text, /\| Howard Bush \| ❌ Not in network \(not listed\) \| ❔ not confirmed \| ❔ not confirmed \|/);
