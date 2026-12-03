@@ -1204,7 +1204,23 @@ function comparisonAskText(messages, baseText) {
         if (seenSub.has(key)) continue;
         seenSub.add(key);
         lines.push(`Med substitution: ${from} => ${to}.`);
+        seed.forEach((x, k) => {
+          if (LW.medHead(x) === LW.medHead(from) || (typeof LW.medBrandRelated === 'function' && LW.medBrandRelated(x, from))) seed[k] = to;
+        });
         if (!seed.some((x) => LW.medHead(x) === LW.medHead(to))) seed.push(to);
+      }
+      const adds = typeof LW.medAddsIn === 'function' ? LW.medAddsIn(tUser) : [];
+      for (const add of adds) {
+        const relatedAt = seed.findIndex((x) => LW.medHead(x) === LW.medHead(add) || (typeof LW.medBrandRelated === 'function' && LW.medBrandRelated(x, add)));
+        if (relatedAt >= 0) {
+          const next = typeof LW.withInheritedStrength === 'function' ? LW.withInheritedStrength(seed[relatedAt], add) : add;
+          if (seed[relatedAt] !== next) lines.push(`Med substitution: ${seed[relatedAt]} => ${next}.`);
+          seed[relatedAt] = next;
+          continue;
+        }
+        const inherit = seed.find((x) => typeof LW.medBrandRelated === 'function' && LW.medBrandRelated(x, add));
+        const labeled = inherit && typeof LW.withInheritedStrength === 'function' ? LW.withInheritedStrength(inherit, add) : add;
+        seed.push(labeled);
       }
     }
   }
@@ -1463,7 +1479,10 @@ function comparisonFollowUpRaw(messages) {
   const rejected = R.carriersRejected(latest);
   const wantsOther = !R.isExclusivePlanSet(latest) && !LW.isComparisonRemoval(latest) && (rejected.length > 0 || R.wantsOtherCarrier(latest));
   if (wantsOther) reasons.push(`another carrier${rejected.length ? ` (not ${rejected.join(', ')})` : ''}`);
-  if (WANTS_ALTERNATIVES_RE.test(latest)) {
+  if (WANTS_ALTERNATIVES_RE.test(latest) && !R.isExclusivePlanSet(latest)
+    && !/\bleave\b[^.\n]{0,160}\b[HR]\d{4}-\d{3}/i.test(latest)
+    && !(typeof LW.medAddsIn === 'function' && LW.medAddsIn(latest).length)
+    && !/\b(?:replace|swap|change)\s+(?:with|wiht|for)\b/i.test(latest)) {
     const wk = workupFacts(msgs.slice(0, lastUserAt + 1));
     if (wk && wk.doctors.length >= 1 && wk.plans.length) {
       reasons.push('alternatives to her saved plan');
@@ -1678,10 +1697,15 @@ function comparisonFollowUpRaw(messages) {
   // (Evelyn Nieves, 2026-10-20: a Meds table with only Mounjaro).
   {
     const wk = workupFacts(msgs.slice(0, lastUserAt + 1));
-    const medsListed = /\b(?:meds?|medications?|medicines?|rx|drugs?|prescriptions?|medicamentos?)\b\s*(?::|-\s)/i.test(latest) && R.medsFromAsk(latest).length > 0;
+    const medsListed = (
+      /\b(?:meds?|medications?|medicines?|rx|drugs?|prescriptions?|medicamentos?)\b\s*(?::|-\s)/i.test(latest)
+      || (typeof LW.medAddsIn === 'function' && LW.medAddsIn(latest).length > 0)
+    ) && R.medsFromAsk(latest).length > 0;
     const wkMeds = wk ? R.medsFromAsk(messageText(msgs.slice(0, lastUserAt + 1).find((m) => m && m.role === 'user' && /structured facts only/i.test(messageText(m))) || { content: '' })) : [];
     const prevAText = prevAssistant ? messageText(prevAssistant) : '';
     const medCorrected = LW.medSubstitutionsIn(latest, wkMeds).length > 0
+      || (typeof LW.medAddsIn === 'function' && LW.medAddsIn(latest).length > 0)
+      || LW.medRemovalsIn(latest, wkMeds).length > 0
       || LW.acceptedNameCheckMeds(latest, prevAText, wkMeds).length > 0;
     // A plan add / remove on the saved table ("remove aetna and add … H1036-121"): the same full re-run, so the
     // removal question or "couldn't find" line comes from the server with the new table.
@@ -1695,9 +1719,11 @@ function comparisonFollowUpRaw(messages) {
     const planEdit = !medsListed && wk && wk.plans.length && (LW_planAddSet(latest, msgs.slice(0, lastUserAt + 1)).length > 0 || savedRemoval() || planRemovalAskLines(msgs.slice(0, lastUserAt + 1)).some((l) => /^Plan removal questions:/.test(l)));
     if (wk && wk.doctors.length && wk.plans.length && (medsListed || planEdit || medCorrected)) {
       const picked = applyDoctorResolutions(wk.doctors, threadDoctorResolutions(msgs, lastUserAt), {});
-      const reason = medCorrected
+      const reason = (medCorrected && LW.medSubstitutionsIn(latest, wkMeds).length)
         ? 'med spelling correction — replace the original row'
-        : (medsListed ? 'meds she listed — full table with every saved doctor and plan' : 'plan edit on her saved table — every saved doctor and med');
+        : ((typeof LW.medAddsIn === 'function' && LW.medAddsIn(latest).length) || medsListed
+          ? 'meds she listed — full table with every saved doctor and plan'
+          : 'plan edit on her saved table — every saved doctor and med');
       return { reason, doctors: picked.doctors, zip: wk.zip || newestZip(msgs.slice(0, lastUserAt + 1)), ...(Object.keys(picked.npis).length ? { npis: picked.npis } : {}) };
     }
   }
@@ -2516,6 +2542,17 @@ function identityIssue(d) {
   // (Gerry Cabrera, 2026-10-19: "Abilio Armando Coello (NPI 1720081037) is correct", then asked again two turns later).
   if (d.requestedNpi && d.npi && String(d.requestedNpi) === String(d.npi)) return '';
   if (lastNameOnly(d)) return 'last_name';
+  // A directory listed the same name + specialty under a different NPI than the one we resolved —
+  // that is not proof of Out (Maritza Paredes / Anthony Gonzalez CRNA vs surgeon, 2026-12-03).
+  if (d.directoryAlias && d.directoryAlias.npi && String(d.directoryAlias.npi) !== String(d.npi || '')) return 'confirm';
+  const askedSpec = d.requestedSpecialty || d.intakeSpecialty || d.askedSpecialty || '';
+  if (askedSpec && d.specialty) {
+    const agrees = require('./npiRegistry').specialtyAgrees;
+    if (typeof agrees === 'function'
+      && agrees(askedSpec, { taxonomies: [{ desc: d.specialty, primary: true, code: d.taxonomyCode || '' }] }) === false) {
+      return 'confirm';
+    }
+  }
   // She named a medical practice ("Natalie Regalado - Baptist Medical Group") and the name search found a chiropractor /
   // optometrist / podiatrist / dentist with the same name: not the doctor she means (Jackie Alexander, 2026-10-13).
   const credTail = (String(d.doctorName || '').trim().match(/\b(dc|od|dpm|dds|dmd)\.?$/i) || [])[1];
@@ -3705,7 +3742,14 @@ function selectComparison(doctors, askText, opts = {}) {
   }
   const toConfirm = docs.filter((d) => d.identityPending && d.identityPending !== 'wrong');
   if (toConfirm.length) {
-    doctorQs.push(`Confirm the doctor match (their In/Out stays ❔ not confirmed until you do): ${toConfirm.map((d) => `${titleCase(shortDoctor(d))} → ${cleanName(d.doctorName)}${d.npi ? ` (NPI ${d.npi})` : ''}`).join('; ')}. Right doctor${toConfirm.length > 1 ? 's' : ''}? If not, tell me who (no NPI needed).`);
+    doctorQs.push(`Confirm the doctor match (their In/Out stays ❔ not confirmed until you do): ${toConfirm.map((d) => {
+      const base = `${titleCase(shortDoctor(d))} → ${cleanName(d.doctorName)}${d.npi ? ` (NPI ${d.npi})` : ''}`;
+      const alias = d.directoryAlias;
+      if (alias && alias.npi && String(alias.npi) !== String(d.npi || '')) {
+        return `${base}; listed under NPI ${alias.npi}${alias.name ? ` (${alias.name})` : ''}, likely the same doctor?`;
+      }
+      return base;
+    }).join('; ')}. Right doctor${toConfirm.length > 1 ? 's' : ''}? If not, tell me who (no NPI needed).`);
   }
   // Questions (max 3): eligibility first (rule 1), then identity (rule 10), then the rest.
   // Eligibility and identity are asked even after a reply — while they are open, SNP plans
@@ -4358,7 +4402,9 @@ function medsTable(drugResults, plans, knownMeds = [], opts = {}) {
     const cells = plans.map((p) => {
       const row = drugRowFor(r, p.planId);
       // Ran out of time on this plan: "⏱ timed out", never a final-looking ❔.
-      if (r.timedOut && !(row && row.verified)) return R.TIMED_OUT_CELL;
+      // A plan that already returned a row keeps that cell — only unfinished plan/drug
+      // cells are ⏱, never the whole row (Maritza Paredes, 2026-12-02).
+      if (r.timedOut && !row) return R.TIMED_OUT_CELL;
       return drugCell(row, Boolean(r.notCoveredNote), r, cellOpts);
     });
     // She asked for one drug and the lookup answered a combination product ("tramadol" -> "Tramadol-Acetaminophen"):
@@ -4573,6 +4619,19 @@ function noteFitsGrid(line, rendered) {
   // Meds claims when there is no meds table (or the lookup failed).
   const medsOk = /^\*\*Meds\*\*$/m.test(grid) && !grid.includes(R.MEDS_UNREADABLE) && /\|\s*T\d|\bTier\b|\$\d/.test(grid.slice(grid.indexOf('**Meds**')));
   if (!medsOk && /\b(?:meds?|medications?|drugs?|prescriptions?|formulary|tiers?|copays?)\b/i.test(t) && !/\?\s*$/.test(t)) return false;
+  // Finished / timed-out counts come from the server ⏱ line, never the model's own tally
+  // ("3 of 10 finished" disagreed with the table — Maritza Paredes, 2026-12-02).
+  if (/\b\d+\s+of\s+\d+\b/.test(t) && /\b(?:finished|done|complete|completed|timed?\s*out|ran out of time)\b/i.test(t)) return false;
+  // Never mention a lookup strength that is not on the Meds table ("Mounjaro … 2.5 mg" with no Mounjaro row —
+  // Maritza Paredes / Yahoska, 2026-12-03).
+  const assumed = t.match(/\b\d+(?:\.\d+)?\s*mg(?:\s*\/\s*\d+(?:\.\d+)?\s*mL)?/gi) || [];
+  if (assumed.length && /\b(?:came back|assumed|starting|result(?:ed)?|looked up|lookup|strength)\b/i.test(t)) {
+    const medsBlock = /\*\*Meds\*\*/.test(grid) ? grid.slice(grid.indexOf('**Meds**')) : '';
+    const compact = medsBlock.toLowerCase().replace(/\s+/g, '');
+    if (!medsBlock || assumed.some((s) => !compact.includes(s.toLowerCase().replace(/\s+/g, '')))) return false;
+  }
+  if (/\bmounjaro\b/i.test(t) && !/mounjaro/i.test(/\*\*Meds\*\*/.test(grid) ? grid.slice(grid.indexOf('**Meds**')) : '')) return false;
+  if (/\b(?:only\s+)?\d+\s+(?:meds?|drugs?|lookups?|cells?)\s+(?:finished|timed?\s*out|completed|done)\b/i.test(t)) return false;
   // Re-asking her to confirm a doctor the server did not flag.
   if (/\b(?:confirm|is (?:this|that) (?:the )?(?:right|correct)|correct (?:match|doctor|provider|npi)|right (?:doctor|provider|match))\b/i.test(t)
       && /\b(?:doctor|dr\.?|provider|npi|match|he|she)\b/i.test(t)) {

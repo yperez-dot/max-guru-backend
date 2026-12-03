@@ -94,10 +94,18 @@ stub('compareJobs', {
     for (const id of planIds) byPlanId[id] = { planId: id, verified: true, tier: 1, coverage: 'covered', costShare: '$0' };
     return { drugName, lookups: Object.values(byPlanId), byPlanId };
   },
+  snapshotFormularyCached: ({ drugName, planIds }) => {
+    if (knobs.rxPartial && knobs.rxPartial[drugName]) return knobs.rxPartial[drugName];
+    return { drugName, byPlanId: {}, lookups: [], timedOutPlanIds: planIds || [] };
+  },
 });
 
 const originalFetch = global.fetch;
-global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ resourceType: 'Bundle', total: 0, entry: [] }) }); // FHIR misses (answered, not listed)
+// FHIR misses (answered, not listed). Must stay stubbed for every suite in this file — the Padron
+// describe used to restore real fetch in after(), and the re-check test then waited on live
+// Devoted/Cigna (AbortSignal.timeout 8s) so status was still "running" after a 5s poll (CI).
+const fhirMissFetch = async () => ({ ok: true, status: 200, json: async () => ({ resourceType: 'Bundle', total: 0, entry: [] }) });
+global.fetch = fhirMissFetch;
 
 delete require.cache[require.resolve('./providerNetwork')];
 const { lookupProviderNetwork, clearProviderCache, normalizeDoctorList } = require('./providerNetwork');
@@ -113,6 +121,10 @@ describe('providerNetwork stubs', { concurrency: false }, () => {
   afterEach(() => {
     knobs.resolveHumana.splice(0).forEach((r) => r());
     knobs.hangHumanaFor = new Set();
+    global.fetch = fhirMissFetch;
+  });
+  after(() => {
+    global.fetch = originalFetch;
   });
 describe('lookup_provider_network batch (Padron 8 doctors)', () => {
   beforeEach(() => {
@@ -124,9 +136,7 @@ describe('lookup_provider_network batch (Padron 8 doctors)', () => {
     knobs.humanaCalls = 0;
     knobs.resolveHumana.splice(0).forEach((r) => r());
     knobs.resolveHumana = [];
-  });
-  after(() => {
-    global.fetch = originalFetch;
+    global.fetch = fhirMissFetch;
   });
 
   it('runs all 8 doctors in parallel, not one after another', async () => {
@@ -207,7 +217,7 @@ describe('lookup_provider_network batch (Padron 8 doctors)', () => {
       assert.match(out.text, /HMO OK|meds/i);
       assert.ok(out.text.length < 7000, `tool text should be compact (cells read "❌ Not in network (not listed)"), was ${out.text.length}`);
     } finally {
-      global.fetch = async () => ({ ok: false, json: async () => ({}) });
+      global.fetch = fhirMissFetch;
     }
   });
   it('stops asking once the agent answered the narrowing questions', async () => {
@@ -327,6 +337,8 @@ describe('timed-out cells: ⏱ status, own med budget, background re-check', () 
     knobs.resolveHumana = [];
     knobs.rxCalls = [];
     knobs.rxHold = {};
+    knobs.rxPartial = {};
+    global.fetch = fhirMissFetch;
   });
   afterEach(() => {
     knobs.resolveHumana.splice(0).forEach((r) => r());
@@ -349,17 +361,46 @@ describe('timed-out cells: ⏱ status, own med budget, background re-check', () 
     assert.deepEqual(out.extraToolResults.filter((t) => t.tool === 'recheck').map((t) => t.output.recheckId), [out.structured.recheckId]);
     // Both finish after the reply went out: the re-check job re-renders the same table.
     const { getRecheck } = require('./recheckJobs');
-    releaseRx();
-    for (let i = 0; i < 250 && getRecheck(out.structured.recheckId).status !== 'done'; i += 1) {
-      knobs.resolveHumana.splice(0).forEach((r) => r());
-      await sleep(20);
-    }
     const job = getRecheck(out.structured.recheckId);
+    releaseRx();
+    let stopPump = false;
+    const pumping = (async () => {
+      while (!stopPump && getRecheck(out.structured.recheckId).status !== 'done') {
+        knobs.resolveHumana.splice(0).forEach((r) => r());
+        await sleep(10);
+      }
+    })();
+    const finished = await Promise.race([
+      job.done.then(() => 'ok'),
+      sleep(4000).then(() => 'timeout'),
+    ]);
+    stopPump = true;
+    knobs.resolveHumana.splice(0).forEach((r) => r());
+    await pumping;
+    assert.equal(finished, 'ok', 're-check did not finish with FHIR stubbed and Humana released');
     assert.equal(job.status, 'done');
     assert.equal(job.result.stillTimedOut, 0);
     assert.doesNotMatch(job.result.rendered, /⏱/);
     assert.match(job.result.rendered.split('\n').find((l) => /^\| metformin/i.test(l)) || '', /T1/);
     assert.ok(job.result.toolResults.some((t) => t.tool === 'lookup_formulary' && t.output.drugName === 'metformin' && !t.output.timedOut));
+  });
+
+  it('keeps a finished plan cell when the deadline hits mid-drug', async () => {
+    knobs.rxHold = { losartan: new Promise(() => {}) };
+    knobs.rxPartial = {
+      losartan: {
+        drugName: 'losartan',
+        byPlanId: { 'H1036-065C': { planId: 'H1036-065C', verified: true, tier: 1, coverage: 'covered', costShare: '$0' } },
+        lookups: [{ planId: 'H1036-065C', verified: true, tier: 1, coverage: 'covered', costShare: '$0' }],
+        timedOutPlanIds: ['H1045-005'],
+      },
+    };
+    const messages = [{ role: 'user', content: 'Client ZIP 33332. Doctors: Ernesto Padron. Meds: losartan. Compare Humana Gold Plus H1036-065C and UHC H1045-005' }];
+    const out = await lookupProviderNetwork({ doctors: [{ doctorName: 'Ernesto Padron' }], zip: '33332' }, { deadlineAt: Date.now() + 400, messages });
+    const row = out.structured.rendered.split('\n').find((l) => /^\| losartan/i.test(l)) || '';
+    assert.match(row, /T1 \$0/);
+    assert.match(row, /⏱ timed out/);
+    assert.doesNotMatch(row, /⏱ timed out \| ⏱ timed out/);
   });
 
   it('named plans: the meds start alongside the doctors (their own budget), not after them', async () => {

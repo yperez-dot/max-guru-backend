@@ -332,6 +332,7 @@ function parseCompareAsk(text) {
   if (/^\s*[A-Za-z][A-Za-z\- ]{2,40}?\s+(?:TAB|CAP|TBEC|CPDR|TB24|CP24|SOL|SOLN|INJ|PATCH|INH)\b/im.test(t) && rxMeds.length > meds.length) meds = rxMeds.slice(0, MAX_MEDS);
   // "Medications esomeprazole, …" with no colon — the shared reader catches what the section parser missed.
   if (!meds.length && rxMeds.length) meds = rxMeds.slice(0, MAX_MEDS);
+  meds = require('./comparisonRules').collapseExactMedDuplicates(meds).slice(0, MAX_MEDS);
 
   const skip = constraints.skip;
   const plans = [];
@@ -387,6 +388,7 @@ function parseCompareAsk(text) {
 // ─── Rx cache (tiers don't change mid-season) ───────────────────────────────
 
 const rxCache = new Map();
+const rxInflight = new Map(); // key -> { promise, progress }
 
 // A row failed for a reason that will not change on retry ("not a drug name", "no product of that
 // form"); anything that looks like a network / service hiccup must be asked again next time.
@@ -434,22 +436,82 @@ function startingStrengthsFor(drugName) {
   return STARTING_STRENGTHS[t.toLowerCase().replace(/\s+(?:pen|injection|tablets?|tabs?)$/, '')] || [];
 }
 
+function formularyCacheKey({ drugName, planIds, year }) {
+  return `${String(drugName).toLowerCase().trim()}|${year}|${[...planIds].sort().join(',')}`;
+}
+
+function snapshotFormularyCached({ drugName, planIds, year } = {}) {
+  const key = formularyCacheKey({ drugName, planIds: planIds || [], year });
+  let byPlanId = {};
+  const inf = rxInflight.get(key);
+  if (inf && inf.progress && inf.progress.byPlanId) byPlanId = { ...inf.progress.byPlanId };
+  const hit = rxCache.get(key);
+  if (hit && hit.expiresAt > Date.now() && hit.value && hit.value.byPlanId) {
+    byPlanId = { ...hit.value.byPlanId, ...byPlanId };
+  }
+  try {
+    const F = require('./formularyLookup');
+    if (typeof F.snapshotPlanDrugCache === 'function') {
+      const s = F.snapshotPlanDrugCache({ drugName, planIds, year });
+      if (s && s.byPlanId) byPlanId = { ...s.byPlanId, ...byPlanId };
+    }
+  } catch (_) { /* snapshot is best-effort */ }
+  const displayOf = (id) => {
+    try { return require('./formularyLookup').displayPlanId(id); } catch (_) {
+      return String(id || '').toUpperCase().slice(0, 9);
+    }
+  };
+  const has = (id) => {
+    const d = displayOf(id);
+    const want = String(id || '').slice(0, 9).toUpperCase();
+    return Boolean(byPlanId[d] || byPlanId[id] || Object.keys(byPlanId).some((k) => k.slice(0, 9).toUpperCase() === want));
+  };
+  const unfinished = (planIds || []).filter((id) => !has(id));
+  return {
+    drugName,
+    byPlanId,
+    lookups: Object.values(byPlanId),
+    timedOutPlanIds: unfinished.map(displayOf),
+  };
+}
+
+function resetRxCache() {
+  rxCache.clear();
+  rxInflight.clear();
+}
+
 async function lookupFormularyCached({ drugName, planIds, year }, { lookup = lookupFormulary } = {}) {
-  const key = `${String(drugName).toLowerCase().trim()}|${year}|${[...planIds].sort().join(',')}`;
+  const key = formularyCacheKey({ drugName, planIds, year });
   const hit = rxCache.get(key);
   if (hit && hit.expiresAt > Date.now()) return hit.value;
-  let value = await lookup({ drugName, planIds, year });
-  if (!verifiedAny(value)) {
-    for (const strength of startingStrengthsFor(drugName)) {
-      const tried = await lookup({ drugName: `${drugName} ${strength}`, planIds, year }).catch(() => null);
-      if (verifiedAny(tried)) {
-        value = { ...tried, inputName: drugName, strengthAssumed: strength };
-        break;
+  const existing = rxInflight.get(key);
+  if (existing) return existing.promise;
+  const progress = { byPlanId: {}, lookups: [] };
+  const promise = (async () => {
+    const onPlan = (row) => {
+      if (!row || !row.planId) return;
+      progress.byPlanId[row.planId] = row;
+      progress.lookups = Object.values(progress.byPlanId);
+    };
+    let value = await lookup({ drugName, planIds, year, onPlan });
+    if (!verifiedAny(value)) {
+      for (const strength of startingStrengthsFor(drugName)) {
+        const tried = await lookup({ drugName: `${drugName} ${strength}`, planIds, year, onPlan }).catch(() => null);
+        if (verifiedAny(tried)) {
+          value = { ...tried, inputName: drugName, strengthAssumed: strength };
+          break;
+        }
       }
     }
+    if (rxCacheable(value)) rxCache.set(key, { value, expiresAt: Date.now() + RX_CACHE_MS });
+    return value;
+  })();
+  rxInflight.set(key, { promise, progress });
+  try {
+    return await promise;
+  } finally {
+    rxInflight.delete(key);
   }
-  if (rxCacheable(value)) rxCache.set(key, { value, expiresAt: Date.now() + RX_CACHE_MS });
-  return value;
 }
 
 // ─── jobs ───────────────────────────────────────────────────────────────────
@@ -655,6 +717,7 @@ async function runJob(job, { lookupOneDoctor = lookupDoctor, lookupRx = lookupFo
             zip: input.zip,
             year: input.year,
             planIds: guestPlanIdsFor([input.plans, input.currentPlans, input.addedPlans], askText),
+            specialty: d.specialty,
           }, { deadlineAt, npiCap: 2 })),
           new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('timed out'), { timedOut: true })), left); }),
         ]);
@@ -682,10 +745,10 @@ async function runJob(job, { lookupOneDoctor = lookupDoctor, lookupRx = lookupFo
         try {
           const left = Math.max(250, until - Date.now());
           const r = await Promise.race([
-            Promise.resolve().then(() => lookupOneDoctor({ doctorName: d.name, npi: d.npi, zip: input.zip, year: input.year }, { deadlineAt: until, npiCap: 2, background: true })),
+            Promise.resolve().then(() => lookupOneDoctor({ doctorName: d.name, npi: d.npi, zip: input.zip, year: input.year, specialty: d.specialty }, { deadlineAt: until, npiCap: 2, background: true })),
             new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('timed out'), { timedOut: true })), left); }),
           ]);
-          if (r && r.status !== 'timeout') doctorStructs[k] = { ...(r.structured || {}), requestedName: d.name, ...(d.npi ? { requestedNpi: d.npi } : {}), status: r.status, mustKeep: Boolean(d.mustKeep) };
+          if (r && r.status !== 'timeout') doctorStructs[k] = { ...(r.structured || {}), requestedName: d.name, ...(d.npi ? { requestedNpi: d.npi } : {}), ...(d.specialty ? { requestedSpecialty: d.specialty } : {}), status: r.status, mustKeep: Boolean(d.mustKeep) };
         } catch (_) { /* keep the timed-out row */ }
         finally { clearTimeout(timer); }
         job.progress.recheck.done += 1;
@@ -741,9 +804,19 @@ async function runJob(job, { lookupOneDoctor = lookupDoctor, lookupRx = lookupFo
             new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('timed out'), { timedOut: true })), left); }),
           ]).finally(() => clearTimeout(timer));
         } catch (e) {
-          drugResults[i] = e && e.timedOut
-            ? { drugName, error: 'timed out', timedOut: true, lookups: [], byPlanId: {} }
-            : { drugName, error: e.message, lookups: [], byPlanId: {} };
+          if (e && e.timedOut) {
+            const snap = snapshotFormularyCached({ drugName, planIds: rxPlanIds, year: input.year });
+            drugResults[i] = {
+              drugName,
+              error: 'timed out',
+              timedOut: true,
+              lookups: snap.lookups || [],
+              byPlanId: snap.byPlanId || {},
+              timedOutPlanIds: snap.timedOutPlanIds || [],
+            };
+          } else {
+            drugResults[i] = { drugName, error: e.message, lookups: [], byPlanId: {} };
+          }
         }
         job.progress.meds.done += 1;
       });
@@ -877,6 +950,8 @@ module.exports = {
   normalizeInput,
   queueState,
   lookupFormularyCached,
+  snapshotFormularyCached,
+  resetRxCache,
   startingStrengthsFor,
   rxCacheable,
   NOT_CONFIRMED,

@@ -162,6 +162,27 @@ function chatResult({ lastData, text, collectedToolResults, usageCalls, deadline
   return out;
 }
 
+function formularyPrefetchHit(input, collected) {
+  const drug = String((input && (input.drugName || input.name)) || '').toLowerCase().trim();
+  if (!drug) return null;
+  const hits = (collected || []).filter((t) => t && t.tool === 'lookup_formulary' && t.output);
+  return hits.find((t) => {
+    const name = String(t.output.inputName || t.output.drugName || '').toLowerCase().trim();
+    if (!name) return false;
+    const same = name === drug || name.startsWith(drug) || drug.startsWith(name.split(/\s+\d/)[0]);
+    if (!same) return false;
+    const asked = [].concat(input.planId || [], input.planIds || []).map((id) => String(id).toUpperCase().slice(0, 9)).filter(Boolean);
+    if (!asked.length) return Object.keys(t.output.byPlanId || {}).length > 0 || t.output.timedOut;
+    const have = Object.keys(t.output.byPlanId || {}).map((id) => id.toUpperCase().slice(0, 9));
+    return asked.every((id) => have.includes(id));
+  }) || null;
+}
+
+/** Prefetch already priced this drug × these plans — skip a competing lookup_formulary. */
+function coveredByFormularyPrefetch(input, collected) {
+  return Boolean(formularyPrefetchHit(input, collected));
+}
+
 /** Every doctor this lookup asks for is already in the server's follow-up re-run (no new doctor). */
 function coveredByFollowUp(input, doctors) {
   const list = Array.isArray(input && input.doctors) ? input.doctors : [];
@@ -375,7 +396,9 @@ async function passThroughChat({ system, messages, processToolFn, deadlineMs }) 
         content:
           `Server re-ran the doctor/plan comparison for the agent's latest message (${followUp.reason}). ` +
           'This result already applies her answers and carrier choice. Copy its header and tables as-is (no "Why these plans" line); ' +
-          'do not re-rank, swap plans, or reuse the previous table. Do not call lookup_provider_network again for these doctors.\n' +
+          'do not re-rank, swap plans, or reuse the previous table. Do not call lookup_provider_network again for these doctors. ' +
+          'Do not call lookup_formulary for a drug already in the extra tool results — a repeat call competes for medicare.gov\'s 2-at-a-time cap. ' +
+          'Do not write finished or timed-out counts (e.g. "3 of 10 finished"); the ⏱ line above the table is the only count, from the server.\n' +
           text,
       });
     }
@@ -485,6 +508,11 @@ async function passThroughChat({ system, messages, processToolFn, deadlineMs }) 
       if (followUpRun && name === 'lookup_provider_network' && coveredByFollowUp(input, followUpRun.doctors)) {
         return { tc, name, result: `Skipped ${name} — the server already re-ran the comparison for all ${followUpRun.count} doctors this turn with her corrections and her plans. Copy that table as-is; do not narrow it to fewer doctors or other plans.`, skipped: true };
       }
+      if (name === 'lookup_formulary' && coveredByFormularyPrefetch(input, collectedToolResults)) {
+        const hit = formularyPrefetchHit(input, collectedToolResults);
+        const { formatFormularyText } = require('./formularyLookup');
+        return { tc, name, result: formatFormularyText(hit.output), skipped: true, reusedFormulary: true };
+      }
       if (toolTimeLeft() < minToolStartMs) {
         return { tc, name, result: `Skipped ${name} — chat wait. NOT CONFIRMED. Answer with finished tool results. Do not invent dollars.`, skipped: true };
       }
@@ -503,9 +531,9 @@ async function passThroughChat({ system, messages, processToolFn, deadlineMs }) 
       }));
       return { tc, name, result };
     });
-    for (const { tc, name, result, skipped } of outcomes) {
+    for (const { tc, name, result, skipped, reusedFormulary } of outcomes) {
       const text = skipped
-        ? (/^Skipped lookup_provider_network — the server already/.test(result) ? result : (collectedToolResults.push({ tool: name, output: { text: result } }), result))
+        ? (reusedFormulary || /^Skipped lookup_provider_network — the server already/.test(result) ? result : (collectedToolResults.push({ tool: name, output: { text: result } }), result))
         : pushToolResult(name, result);
       apiMessages.push({
         role: 'tool',
@@ -543,15 +571,18 @@ async function passThroughChat({ system, messages, processToolFn, deadlineMs }) 
     } catch (_) {}
     toolInput = capToolPlanIds(toolName, toolInput);
     console.log(`[ReactiveToolCall/${CONFIG.provider}] ${toolName}`);
+    const reusedFormulary = toolName === 'lookup_formulary' && coveredByFormularyPrefetch(toolInput, collectedToolResults);
     const toolResult = followUpRun && toolName === 'lookup_provider_network' && coveredByFollowUp(toolInput, followUpRun.doctors)
       ? 'The server already re-ran this comparison for every doctor this turn. Copy that table as-is.'
+      : reusedFormulary
+        ? require('./formularyLookup').formatFormularyText(formularyPrefetchHit(toolInput, collectedToolResults).output)
       : await runTool(toolName, toolInput, {
       messages,
       system,
       remainingMs: toolTimeLeft(),
       deadlineAt: toolDeadlineAt,
     });
-    const resolved = pushToolResult(toolName, toolResult);
+    const resolved = reusedFormulary ? toolResult : pushToolResult(toolName, toolResult);
     const cleanText = text
       .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '')
       .replace(/<tool_response>[\s\S]*?<\/tool_response>/g, '')
@@ -610,6 +641,7 @@ module.exports = {
   callChatCompletions,
   passThroughChat,
   coveredByFollowUp,
+  coveredByFormularyPrefetch,
   chat,
   normalizeMessages,
   toOpenAITools,

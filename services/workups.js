@@ -460,31 +460,43 @@ function dropRemovedMeds(rows, text) {
 }
 
 function applyMedNameFixes(rows, text) {
-  if (!text || !rows || !rows.length) return rows || [];
+  return applyMedEdits(rows, text);
+}
+
+/** Removals, in-place replacements, and adds from her latest message — persisted on save/reload. */
+function applyMedEdits(rows, text) {
+  if (!text) return rows || [];
   try {
     const LW = require('./loadedWorkup');
-    const names = rows.map((m) => m.name);
-    const next = LW.applyMedSubstitutions(text, names);
-    if (next.length === names.length && next.every((n, i) => n === names[i])) return rows;
+    const list = rows || [];
+    const names = list.map((m) => m.name);
+    const next = typeof LW.workupMedSet === 'function' ? LW.workupMedSet(names, text) : LW.applyMedSubstitutions(text, names);
+    if (next.length === names.length && next.every((n, i) => n === names[i])) return list;
+    const subs = typeof LW.medSubstitutionsIn === 'function' ? LW.medSubstitutionsIn(text, names) : [];
     const used = new Set();
     const out = [];
-    for (let i = 0; i < next.length; i += 1) {
-      const name = next[i];
-      const k = medKey(name);
-      if (k && used.has(k)) {
-        const prev = out.find((x) => medKey(x.name) === k);
-        if (!prev) continue;
-        if (String(name).length > String(prev.name).length) prev.name = name;
-        Object.assign(prev.byPlanId, rows[i].byPlanId || {});
-        if (rows[i].screen) prev.screen = { ...(prev.screen || {}), ...rows[i].screen };
+    for (const name of next) {
+      let idx = names.findIndex((n, i) => !used.has(i) && subs.some(([from, to]) => n === from && (to === name || LW.medHead(to) === LW.medHead(name))));
+      if (idx < 0) idx = names.findIndex((n, i) => !used.has(i) && medKey(n) && medKey(n) === medKey(name));
+      if (idx < 0 && typeof LW.medBrandRelated === 'function') {
+        idx = names.findIndex((n, i) => !used.has(i) && LW.medBrandRelated(n, name));
+      }
+      if (idx >= 0) {
+        used.add(idx);
+        const prev = list[idx];
+        const changed = String(prev.name) !== String(name);
+        out.push({
+          ...prev,
+          name,
+          byPlanId: changed ? {} : { ...(prev.byPlanId || {}) },
+        });
         continue;
       }
-      if (k) used.add(k);
-      out.push({ ...rows[i], name, byPlanId: { ...(rows[i].byPlanId || {}) } });
+      out.push({ name, byPlanId: {} });
     }
     return out.slice(0, MAX_MEDS);
   } catch (_) {
-    return rows;
+    return rows || [];
   }
 }
 
@@ -851,8 +863,7 @@ class WorkupStore {
       ? (requested.medications.length > body.medications.length ? mergeMedications(body.medications, requested.medications) : body.medications)
       : mergeMedications(mergeMedications(prev.medications || [], body.medications), requested.medications);
     doctors = dropRemovedDoctors(doctors, body.latestQuery || '');
-    medications = dropRemovedMeds(medications, body.latestQuery || '');
-    medications = applyMedNameFixes(medications, body.latestQuery || '');
+    medications = applyMedEdits(medications, body.latestQuery || '');
     // Exact IDs she typed (current + named) lock the set: leftover / prior-client extras stay off.
     const exclusiveNamed = require('./comparisonRules').isExclusivePlanSet(requestQuery);
     const namedExact = exclusiveNamed || (requested.plans.length >= 2 && !requested.wantsAlternatives);

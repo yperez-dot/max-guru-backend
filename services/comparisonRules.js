@@ -441,7 +441,7 @@ const isOtcSupplement = (name) => OTC_SUPPLEMENT_RE.test(String(name || ''));
 // A bare "only" is not enough: loaded-workup boilerplate says "Only the 'Current plan' line".
 function isExclusivePlanSet(text) {
   const t = String(text || '');
-  if (/\bno other plans\b|\bning[uú]n\s+otro\s+plan\b/i.test(t)) return true;
+  if (/\bno other plans\b|\b(?:do not|don't|dont|never)\s+include any other plans\b|\bning[uú]n\s+otro\s+plan\b/i.test(t)) return true;
   const ids = (t.match(/\b[HR]\d{4}-\d{3}/gi) || []).length;
   if (/\breplace(?:\s+\w+)?\s+with\b/i.test(t) && ids >= 1) return true;
   if (/\bnada\s+m[aá]s\b/i.test(t) && (ids >= 1 || /\bplanes?\b/i.test(t))) return true;
@@ -677,6 +677,41 @@ function stripCommandSentences(text) {
     .join('\n');
 }
 
+/** Same typed drug + same strength (or both none). Brand vs generic stay two names until collapseMedLookups. */
+function exactMedDuplicate(a, b) {
+  const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const x = norm(a);
+  const y = norm(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (!sameDrug(a, b)) return false;
+  const head = (s) => norm(s).split(/[\s/(-]+/)[0];
+  if (head(a) !== head(b)) return false;
+  try {
+    const DN = require('./drugNames');
+    const pa = DN.medNameParts(a);
+    const pb = DN.medNameParts(b);
+    const sa = String(pa.strength || '').replace(/\s+/g, '').toLowerCase();
+    const sb = String(pb.strength || '').replace(/\s+/g, '').toLowerCase();
+    if (sa !== sb) return false;
+    if (pa.form && pb.form && pa.form !== pb.form) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function collapseExactMedDuplicates(list) {
+  const out = [];
+  for (const m of list || []) {
+    const s = String(m || '').trim();
+    if (!s) continue;
+    if (out.some((o) => exactMedDuplicate(o, s))) continue;
+    out.push(s);
+  }
+  return out;
+}
+
 function medsFromAsk(askText) {
   const rawAsk = normalizeMedListLabels(String(askText || ''));
   const t = stripCommandSentences(rawAsk);
@@ -759,18 +794,15 @@ function medsFromAsk(askText) {
   }
   // Loaded workup: every saved med stays unless she names it for removal ("remove Farxiga", "she stopped metformin") —
   // loadedWorkup.medRemovalsIn, read from her own lines only (not the saved-workup block).
+  // "Remove X. Replace with Y" / "add Y" run through workupMedSet so a replace swaps in place and an add
+  // always creates a row (Maritza Paredes / Yahoska, 2026-12-03).
+  const LW = require('./loadedWorkup');
   if (/structured facts only/i.test(rawAsk)) {
     const own = rawAsk.split('\n').filter((l) => !/^\s*(?:-\s|LOADED CLIENT WORKUP|Client:|ZIP\/county:|Plans:|Doctors \(|Doctor NPIs|Medications \(|Current plan|Saved In\/Out)/.test(l)).join('\n');
     if (saidNoMeds(own)) return [];
-    const gone = require('./loadedWorkup').medRemovalsIn(own, out);
-    const kept = gone.length ? out.filter((m) => !gone.includes(m)) : out;
-    return require('./loadedWorkup').applyMedSubstitutions(rawAsk, require('./loadedWorkup').applyConfirmedDoses(own, kept));
+    return collapseExactMedDuplicates(LW.workupMedSet(out, own));
   }
-  {
-    const gone = require('./loadedWorkup').medRemovalsIn(rawAsk, out);
-    const kept = gone.length ? out.filter((m) => !gone.includes(m)) : out;
-    return require('./loadedWorkup').applyMedSubstitutions(rawAsk, kept);
-  }
+  return collapseExactMedDuplicates(LW.workupMedSet(out, rawAsk));
 }
 
 // ─── carriers the agent asks for by name ("show me Doctors, Solis, Devoted") ──
@@ -1028,6 +1060,8 @@ module.exports = {
   planEligibility,
   csnpHintsFromMeds,
   medsFromAsk,
+  exactMedDuplicate,
+  collapseExactMedDuplicates,
   isBlankMedName,
   isFollowUpCommand,
   stripCommandSentences,

@@ -2704,7 +2704,7 @@
         const cells = statuses.map((s, i) => {
           const shown = drug.screen && drug.screen[String(displayContractPbp(plans[i]) || "").toUpperCase().slice(0, 9)];
           if (shown && /^⏱|timed\s*out/i.test(String(shown))) return NETWORK_TIMED_OUT;
-          if (!shown && drug.timedOut && !(s && s.verified)) return NETWORK_TIMED_OUT;
+          if (!shown && drug.timedOut && !(s && (s.verified || s.reason || s.source || s.planId))) return NETWORK_TIMED_OUT;
           const showQl = payload.showQl === true;
           const formatted = formatMedCell(s, plans[i], { showQl: showQl });
           const text = shown && !/Tier|·/.test(String(shown)) ? String(shown) : formatted;

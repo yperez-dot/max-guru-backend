@@ -614,6 +614,20 @@
     "planName": "DrElite-SFL (HMO)",
     "carrier": "Doctors HealthCare Plans, Inc."
   },
+  "265940-2027": {
+    "hRaw": "H4140",
+    "pbp": "022",
+    "planName": "DrMax-Dade (HMO)",
+    "carrier": "Doctors HealthCare Plans, Inc.",
+    "year": 2027
+  },
+  "265943-2027": {
+    "hRaw": "H4140",
+    "pbp": "023",
+    "planName": "DrSelect-SFL (HMO)",
+    "carrier": "Doctors HealthCare Plans, Inc.",
+    "year": 2027
+  },
   "265953": {
     "hRaw": "H4286",
     "planName": "Leon MediExtra (HMO)",

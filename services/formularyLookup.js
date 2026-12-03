@@ -81,6 +81,93 @@ async function withMedicareGovSlot(fn) {
     if (next) next();
   }
 }
+
+// In-flight + short-lived cache for one plan × one drug × one strength. Prefetch and a later
+// model lookup_formulary (or two model calls for the same cell) share one medicare.gov slot
+// instead of competing for MEDICARE_GOV_CONCURRENCY (default 2).
+const PLAN_DRUG_DEDUPE_MS = Number(process.env.MAX_PLAN_DRUG_DEDUPE_MS || 2 * 60 * 1000);
+const PLAN_DRUG_CACHE_MS = Number(process.env.MAX_PLAN_DRUG_CACHE_MS || 24 * 60 * 60 * 1000);
+const defaultPlanDrugMaps = { cache: new Map(), inflight: new Map() };
+const planDrugCaches = new WeakMap();
+
+function mapsFor(fetchImpl) {
+  const fn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
+  if (fn === fetch) return defaultPlanDrugMaps;
+  let m = planDrugCaches.get(fn);
+  if (!m) {
+    m = { cache: new Map(), inflight: new Map() };
+    planDrugCaches.set(fn, m);
+  }
+  return m;
+}
+
+function planDrugKey({ planId, drugName, rxcui, ndc, strength, year }) {
+  const plan = String(planId || '').toUpperCase().slice(0, 9);
+  const name = String(drugName || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const id = String(rxcui || ndc || '').toLowerCase().trim();
+  const str = String(strength || '').toLowerCase().replace(/\s+/g, '').trim();
+  return `${plan}|${name}|${id}|${str}|${Number(year) || PLAN_YEAR}`;
+}
+
+function planRowCacheable(row) {
+  if (!row) return false;
+  if (row.verified) return true;
+  const parts = String(row.reason || '').split('|').filter(Boolean);
+  return parts.some((r) => /^(?:name_unconfirmed|form_not_found)$/.test(r))
+    && !parts.some((r) => /http_|timeout|empty_costs|creds|transport|unavailable|session_expired|abort/i.test(r));
+}
+
+function planDrugCacheGet(cache, key) {
+  const hit = cache.get(key);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    cache.delete(key);
+    return null;
+  }
+  return hit.value;
+}
+
+async function cachedPlanDrugLookup(opts, run) {
+  const { cache, inflight } = mapsFor(opts && opts.fetchImpl);
+  const key = planDrugKey(opts);
+  const cached = planDrugCacheGet(cache, key);
+  if (cached) return cached;
+  const pending = inflight.get(key);
+  if (pending) return pending;
+  const p = Promise.resolve()
+    .then(run)
+    .then((value) => {
+      if (value) {
+        const ttl = planRowCacheable(value) ? PLAN_DRUG_CACHE_MS : PLAN_DRUG_DEDUPE_MS;
+        cache.set(key, { value, expiresAt: Date.now() + ttl });
+        if (cache.size > 2000) {
+          const oldest = cache.keys().next().value;
+          cache.delete(oldest);
+        }
+      }
+      return value;
+    })
+    .finally(() => { inflight.delete(key); });
+  inflight.set(key, p);
+  return p;
+}
+
+function snapshotPlanDrugCache({ drugName, rxcui, ndc, strength, planIds, year, fetchImpl } = {}) {
+  const { cache } = mapsFor(fetchImpl);
+  const byPlanId = {};
+  for (const id of planIds || []) {
+    const key = planDrugKey({ planId: id, drugName, rxcui, ndc, strength, year });
+    const row = planDrugCacheGet(cache, key);
+    if (row && row.planId) byPlanId[row.planId] = row;
+  }
+  return { byPlanId, lookups: Object.values(byPlanId) };
+}
+
+function resetPlanDrugCache() {
+  defaultPlanDrugMaps.cache.clear();
+  defaultPlanDrugMaps.inflight.clear();
+}
+
 const PUBLIC_HUMANA_DRUG_LIST = 'https://www.humana.com/pharmacy/medicare-drug-list';
 
 const KB_2027_KEYS = [
@@ -290,6 +377,12 @@ function sunfireEntryYear(sunfireId, entry) {
  * Returns null when the map holds no entry for that plan IN THAT YEAR — the caller must not
  * fall back to another year's id, or a 2027 comparison quotes 2026 tiers.
  */
+function sunfireNumericId(id) {
+  const s = String(id || '');
+  const m = s.match(/^(\d{4,})(?:-\d{4})?$/);
+  return m ? m[1] : s;
+}
+
 function sunfireIdForPlan(planId, map = SUNFIRE_PLAN_MAP, year = null) {
   const parsed = parseCmsId(planId);
   if (!parsed) return null;
@@ -317,14 +410,29 @@ function sunfireIdForPlan(planId, map = SUNFIRE_PLAN_MAP, year = null) {
     const name = String(e.planName || '').toUpperCase();
     return !parsed.letter || !name || name.includes(parsed.full);
   });
-  if (exact) return exact[0];
-  if (byPbp.length) return byPbp[0][0];
+  if (exact) return sunfireNumericId(exact[0]);
+  if (byPbp.length) return sunfireNumericId(byPbp[0][0]);
 
   // Last resort: the old name search, still scoped to the asked year.
   const fullHit = entries.find(([, e]) => String(e.planName || '').toUpperCase().includes(parsed.full));
-  if (fullHit) return fullHit[0];
+  if (fullHit) return sunfireNumericId(fullHit[0]);
   const baseHits = entries.filter(([, e]) => String(e.planName || '').toUpperCase().includes(parsed.base));
-  return baseHits[0] ? baseHits[0][0] : null;
+  if (baseHits[0]) return sunfireNumericId(baseHits[0][0]);
+
+  // 2027 Doctors HealthCare PBPs (H4140-022 DrMax-Dade, H4140-023 DrSelect-SFL) still map to the
+  // 2026 Sunfire plan ids until a dated 2027 capture lands. Dated 2027 entries for other carriers
+  // would otherwise hide the undated H4140 rows.
+  if (wantYear === 2027 && String(parsed.base.split('-')[0]) === 'H4140') {
+    const DOCTORS_2027 = { '022': [/drmax/i, '265940'], '023': [/drselect/i, '265943'] };
+    const spec = DOCTORS_2027[pbp];
+    if (spec) {
+      const [re, fallbackId] = spec;
+      const named = undated.find(([, e]) => String(e.hRaw || '').toUpperCase() === 'H4140' && re.test(String(e.planName || '')));
+      if (named) return sunfireNumericId(named[0]);
+      if (map && map[fallbackId]) return fallbackId;
+    }
+  }
+  return null;
 }
 
 /** Does the map hold any entry for this plan year at all? */
@@ -1982,6 +2090,7 @@ async function lookupFormulary(
     plans = [],
     skipGenericFollowup = false,
     skipNameCheck = false,
+    onPlan = null,
   } = {},
   fetchImpl = fetch
 ) {
@@ -2030,6 +2139,7 @@ async function lookupFormulary(
         nameCheck: { status: nameCheck.status, input: inputName, suggestion: nameCheck.suggestion || null, alternatives: nameCheck.alternatives || [] },
       };
       logFormularyDebug(unresolved, inputName, null);
+      if (typeof onPlan === 'function') rows.forEach((row) => onPlan(row));
       return unresolved;
     }
     if (nameCheck.status === 'corrected') {
@@ -2106,7 +2216,8 @@ async function lookupFormulary(
   async function lookupPlans(match, resolvedName, resolvedNdc) {
     const byPlanId = {};
     const lookups = [];
-    for (const id of uniqueIds) {
+    const strKey = (askedStrengths || []).map((s) => `${s.value}${s.unit || ''}`).join('/');
+    async function lookupOnePlanUncached(id) {
       const planObj = (plans || []).find((p) => cmsIdsMatch(p.planId || p.id, id));
       let hit = null;
       const reasons = [];
@@ -2267,18 +2378,24 @@ async function lookupFormulary(
             else if (priced.filter((v) => v.verified && v.coverage === 'covered').length >= 2) row.sameAcrossStrengths = true;
           }
         }
-        byPlanId[displayId] = row;
-        lookups.push(row);
-      } else {
-        // Railway logs: why a med could not be priced on a plan (nothing else shows it).
-        console.log(`[formulary] ${displayId} ${resolvedName} ${y} unverified: ${reasons.join('|') || (hit && hit.reason) || catalog.error || 'unverified'}`);
-        const row = {
-          ...emptyPlanResult(id, y, reasons.join('|') || (hit && hit.reason) || catalog.error || 'unverified'),
-          note: hit && hit.note ? hit.note : undefined,
-        };
-        byPlanId[displayId] = row;
-        lookups.push(row);
+        return row;
       }
+      // Railway logs: why a med could not be priced on a plan (nothing else shows it).
+      console.log(`[formulary] ${displayId} ${resolvedName} ${y} unverified: ${reasons.join('|') || (hit && hit.reason) || catalog.error || 'unverified'}`);
+      return {
+        ...emptyPlanResult(id, y, reasons.join('|') || (hit && hit.reason) || catalog.error || 'unverified'),
+        note: hit && hit.note ? hit.note : undefined,
+      };
+    }
+    for (const id of uniqueIds) {
+      const row = await cachedPlanDrugLookup(
+        { planId: id, drugName: rawQuery || resolvedName, rxcui: nameRxcui, ndc: resolvedNdc, strength: strKey, year: y, fetchImpl },
+        () => lookupOnePlanUncached(id)
+      );
+      if (!row) continue;
+      byPlanId[row.planId] = row;
+      lookups.push(row);
+      if (typeof onPlan === 'function') onPlan(row);
     }
     return { byPlanId, lookups };
   }
@@ -2603,6 +2720,10 @@ module.exports = {
   costShareFromKnowledge,
   costShareFromPlanObject,
   lookupFormulary,
+  cachedPlanDrugLookup,
+  planDrugKey,
+  snapshotPlanDrugCache,
+  resetPlanDrugCache,
   lookupSunfireCoverage,
   lookupHumanaFhir,
   lookupMedicareGov,

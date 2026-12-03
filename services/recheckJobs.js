@@ -16,7 +16,8 @@ function startRecheck(run, { maxMs = RECHECK_MAX_MS } = {}) {
   const job = { id: crypto.randomUUID(), status: 'running', createdAt: Date.now(), result: null };
   jobs.set(job.id, job);
   const deadlineAt = Date.now() + maxMs;
-  Promise.resolve()
+  // `done` is the same promise the status flip waits on — tests await this instead of polling.
+  job.done = Promise.resolve()
     .then(() => run({ deadlineAt }))
     .then((result) => { job.result = result || null; })
     .catch((err) => { job.result = { error: (err && err.message) || 'recheck_failed' }; })

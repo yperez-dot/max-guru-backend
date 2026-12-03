@@ -235,11 +235,104 @@ function isNonProvider(result) {
 }
 
 /**
+ * Specialty she typed ("Surgeon", "(PCP)", "cardiologist") — taken from parentheses or a trailing
+ * hint before cleanDoctorQuery strips it. Used to rank NPPES hits; never to invent a specialty.
+ */
+function extractAskedSpecialty(name) {
+  const s = String(name || '').trim();
+  if (!s) return '';
+  const paren = (s.match(/\(([^)]+)\)/) || [])[1];
+  if (paren && !/,/.test(paren) && !/^\d{10}$/.test(paren.trim())) {
+    const p = paren.trim();
+    const last = p.split(/\s+/).pop() || '';
+    if (SPECIALTY_HINT_RE.test(p) || SPECIALTY_HINT_RE.test(last)
+      || /\b(?:surg|cardio|neuro|ortho|derm|uro|gastro|onc|endo|pulm|nephro|pcp|primary|internal|family|gyn|obgyn|anesthet|anesthes)\w*/i.test(p)) {
+      return p;
+    }
+  }
+  const dash = s.split(/\s+[-–—]\s+/).slice(1).join(' ').replace(/\s+at\s+.*/i, '').trim();
+  if (dash && dash.split(/\s+/).length <= 4
+    && /\b(?:surg|cardio|pcp|primary|internal|family|neuro|ortho)\w*/i.test(dash)
+    && !/\b(?:group|clinic|hospital|associates|baptist|health|institute)\b/i.test(dash)) {
+    return dash;
+  }
+  const parts = s.split(/\s+/);
+  const last = (parts[parts.length - 1] || '').replace(/[.,]/g, '');
+  if (parts.length >= 3 && SPECIALTY_HINT_RE.test(last)) return last;
+  return '';
+}
+
+// Asked label → NPPES taxonomy. "Surgeon" is Surgery (208600000X), never a CRNA.
+const SPECIALTY_GROUPS = [
+  {
+    ask: /\b(?:surgeons?|surgery|general\s+surg(?:ery|eon)?)\b/i,
+    tax: /\bsurgery\b|\bsurgeon\b/i,
+    codes: ['208600000X', '2086S0122X', '2086S0129X', '2086S0102X', '2086X0206X', '2086H0002X', '2086S0105X', '208C00000X', '208G00000X', '207T00000X', '207X00000X', '207Y00000X', '208200000X'],
+    nppesDesc: 'Surgery',
+    exclude: /anesthet|anesthes|nurse|assistant|technician|chiropract|optometr|podiatr|dentist|massage|pharmacist|behavior/i,
+  },
+  {
+    ask: /\b(?:pcp|primary\s+care|internist|internal(?:\s+medicine)?|family(?:\s+(?:medicine|practice|doctor))?)\b/i,
+    tax: /internal medicine|family medicine|primary care|general practice|nurse practitioner|physician assistant/i,
+    nppesDesc: 'Internal Medicine',
+  },
+  {
+    ask: /\bcardio/i,
+    tax: /cardio/i,
+    nppesDesc: 'Cardiovascular Disease',
+  },
+];
+
+function taxonomyBlob(result) {
+  const taxes = result?.taxonomies || [];
+  const primary = taxes.find((t) => t.primary) || taxes[0] || {};
+  return {
+    desc: taxes.map((t) => t.desc || '').join(' | '),
+    codes: taxes.map((t) => String(t.code || '')),
+    primary,
+  };
+}
+
+/**
+ * true = this NPPES record is the specialty she asked for; false = a different specialty
+ * (do not match); null = she did not name a specialty, so ranking stays name/ZIP only.
+ */
+function specialtyAgrees(asked, result) {
+  const q = String(asked || '').trim();
+  if (!q || /^(?:physician|doctor|specialist|care|medicine|dr)$/i.test(q)) return null;
+  const { desc, codes, primary } = taxonomyBlob(result);
+  const blob = `${desc} ${codes.join(' ')} ${primary.desc || ''} ${primary.code || ''}`;
+  for (const g of SPECIALTY_GROUPS) {
+    if (!g.ask.test(q)) continue;
+    if (g.exclude && g.exclude.test(blob)) return false;
+    if (g.codes && g.codes.some((c) => codes.includes(c) || primary.code === c)) return true;
+    if (g.tax && g.tax.test(desc)) return true;
+    return false;
+  }
+  const words = q.toLowerCase().split(/\W+/).filter((w) => w.length >= 4 && !/^(with|from|that|this|doctor)$/i.test(w));
+  if (!words.length) return null;
+  const d = desc.toLowerCase();
+  if (words.some((w) => d.includes(w))) return true;
+  return false;
+}
+
+function taxonomyDescriptionFor(specialty) {
+  const q = String(specialty || '').trim();
+  if (!q) return '';
+  for (const g of SPECIALTY_GROUPS) {
+    if (g.ask.test(q) && g.nppesDesc) return g.nppesDesc;
+  }
+  return '';
+}
+
+/**
  * Name first, place second: the doctor she named beats a different person who
  * happens to practice in the client's ZIP ("Carlos Sosa" must never resolve to
  * Amanda C Sosa, RBT, because Amanda's office is closer).
+ * Specialty she typed outranks ZIP: "Surgeon" in 33196 is the Kendall MD, not a
+ * Miami CRNA who happens to share the name (Maritza Paredes / Anthony Gonzalez, 2026-12-03).
  */
-function rankScore(result, { zip, firstName, middleName } = {}) {
+function rankScore(result, { zip, firstName, middleName, specialty } = {}) {
   let s = 0;
   const z = locationZip(result);
   const qz = String(zip || '').slice(0, 5);
@@ -252,8 +345,13 @@ function rankScore(result, { zip, firstName, middleName } = {}) {
   else if (qf && fn && fn[0] === qf[0]) s += 30;
   const mid = String(middleName || '').replace(/\./g, '').trim();
   if (mid && String(b.middle_name || '').toUpperCase().startsWith(mid.toUpperCase())) s += 40;
-  if (/\b(MD|DO)\b/i.test(b.credential || '')) s += 15;
+  if (/\b(MD|DO)\b/i.test(String(b.credential || '').replace(/\./g, ''))) s += 15;
   if (isNonProvider(result)) s -= 200;
+  if (specialty) {
+    const m = specialtyAgrees(specialty, result);
+    if (m === true) s += 200;
+    else if (m === false) s -= 150;
+  }
   return s;
 }
 
@@ -286,7 +384,42 @@ async function lookupByNumber(npi) {
   return data?.results || [];
 }
 
-async function lookupByName({ firstName, lastName, middleName, state = 'FL', zip, limit = DEFAULT_RETURN_LIMIT } = {}) {
+async function nearbyNameMatches({ firstName, lastName, zip, state = 'FL' } = {}) {
+  const z = String(zip || '').replace(/\D/g, '');
+  if (!firstName || !lastName || z.length < 3) return [];
+  const p = new URLSearchParams({
+    version: '2.1', enumeration_type: 'NPI-1', state,
+    first_name: firstName, last_name: lastName,
+    postal_code: `${z.slice(0, 3)}*`,
+    limit: String(CMS_PAGE_LIMIT),
+  });
+  const data = await fetchJSON(`${NPI_REGISTRY_BASE}?${p}`);
+  return (data?.results || []).filter((r) => !isNonProvider(r));
+}
+
+async function taxonomyNameMatches({ firstName, lastName, taxonomyDescription, state = 'FL' } = {}) {
+  if (!firstName || !lastName || !taxonomyDescription) return [];
+  const p = new URLSearchParams({
+    version: '2.1', enumeration_type: 'NPI-1', state,
+    first_name: firstName, last_name: lastName,
+    taxonomy_description: taxonomyDescription,
+    limit: String(CMS_PAGE_LIMIT),
+  });
+  const data = await fetchJSON(`${NPI_REGISTRY_BASE}?${p}`);
+  return (data?.results || []).filter((r) => !isNonProvider(r));
+}
+
+function mergeByNpi(lists) {
+  const byNpi = new Map();
+  for (const list of lists) {
+    for (const r of list || []) {
+      if (r?.number && !byNpi.has(r.number)) byNpi.set(r.number, r);
+    }
+  }
+  return [...byNpi.values()];
+}
+
+async function lookupByName({ firstName, lastName, middleName, state = 'FL', zip, limit = DEFAULT_RETURN_LIMIT, specialty } = {}) {
   if (!lastName) return [];
   const p = new URLSearchParams({
     version: '2.1',
@@ -297,8 +430,16 @@ async function lookupByName({ firstName, lastName, middleName, state = 'FL', zip
   });
   if (firstName) p.set('first_name', firstName);
   const data = await fetchJSON(`${NPI_REGISTRY_BASE}?${p}`);
-  const results = (data?.results || []).filter((r) => !isNonProvider(r));
-  return rankResults(results, { zip, firstName, middleName }).slice(0, limit);
+  const statewide = (data?.results || []).filter((r) => !isNonProvider(r));
+  // Statewide NPPES pages the newest 20. A common name ("Anthony Gonzalez") buries the Kendall
+  // surgeon behind a FIU CRNA. Merge the client's ZIP3 and, when she named a specialty, that
+  // taxonomy so the right person is in the pool to rank (Maritza Paredes, 2026-12-03).
+  const extra = [];
+  if (zip && firstName) extra.push(nearbyNameMatches({ firstName, lastName, zip, state }));
+  const taxDesc = taxonomyDescriptionFor(specialty);
+  if (taxDesc && firstName) extra.push(taxonomyNameMatches({ firstName, lastName, taxonomyDescription: taxDesc, state }));
+  const merged = mergeByNpi([statewide, ...(extra.length ? await Promise.all(extra) : [])]);
+  return rankResults(merged, { zip, firstName, middleName, specialty }).slice(0, limit);
 }
 
 /**
@@ -341,7 +482,8 @@ function hasExactFirstName(results, firstName) {
  * organization search first (or as a fallback when the individual search misses).
  */
 
-async function resolveNpiRecords({ doctorName = '', zip, state = 'FL', npi, limit = DEFAULT_RETURN_LIMIT } = {}) {
+async function resolveNpiRecords({ doctorName = '', zip, state = 'FL', npi, limit = DEFAULT_RETURN_LIMIT, specialty } = {}) {
+  const askedSpecialty = specialty || extractAskedSpecialty(doctorName);
   const number = extractNpi(npi) || extractNpi(doctorName);
   doctorName = cleanDoctorQuery(doctorName);
   if (number) {
@@ -397,12 +539,12 @@ async function resolveNpiRecords({ doctorName = '', zip, state = 'FL', npi, limi
     const key = `${attempt.firstName || ''}|${attempt.lastName || ''}`.toLowerCase();
     if (!attempt.lastName || seen.has(key)) continue;
     seen.add(key);
-    results = await lookupByName({ ...attempt, zip, state, limit });
+    results = await lookupByName({ ...attempt, zip, state, limit, specialty: askedSpecialty });
     if (results.length && attempt.firstName && !hasExactFirstName(results, attempt.firstName)) {
       const area = await areaSurnamePartMatches({ firstName: attempt.firstName, lastName: attempt.lastName, zip, state });
       if (area.length) {
         const ids = new Set(area.map((r) => r.number));
-        return [...rankResults(area, { zip, firstName: attempt.firstName }), ...results.filter((r) => !ids.has(r.number))].slice(0, Math.max(limit, area.length + 1));
+        return [...rankResults(area, { zip, firstName: attempt.firstName, specialty: askedSpecialty }), ...results.filter((r) => !ids.has(r.number))].slice(0, Math.max(limit, area.length + 1));
       }
     }
     if (results.length) return results;
@@ -578,7 +720,24 @@ async function suggestSimilarProviders({ doctorName = '', zip, state = 'FL', lim
  * dentist whose practice ZIP is in her area (same first two digits, ZIP3 within 3). With a dental hint in the name
  * ("Ricardo Espinosa DMD", "dentist") a single dentist is not ambiguous.
  */
-function sameNameCandidates(records, doctorName, zip, { max = 4 } = {}) {
+function candidateFromRecord(r, extra = {}) {
+  const loc = (r.addresses || []).find((a) => a.address_purpose === 'LOCATION') || {};
+  const b = r.basic || {};
+  const name = [b.first_name, b.middle_name, b.last_name].filter(Boolean).join(' ').toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase());
+  const isDent = (rec) => /dentist/i.test((rec.taxonomies || []).map((t) => t.desc || '').join(' ')) || DENTIST_CRED_RE.test(String(rec.basic?.credential || ''));
+  return {
+    name: `${name}${b.credential ? `, ${String(b.credential).replace(/\./g, '')}` : ''}`,
+    npi: r.number,
+    specialty: ((r.taxonomies || []).find((t) => t.primary) || (r.taxonomies || [])[0] || {}).desc || '',
+    city: String(loc.city || '').toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase()),
+    spelling: false,
+    sameName: true,
+    isDentist: isDent(r),
+    ...extra,
+  };
+}
+
+function sameNameCandidates(records, doctorName, zip, { max = 4, specialty } = {}) {
   const parsed = parseName(cleanDoctorQuery(doctorName));
   const qf = String(parsed.firstName || '').toUpperCase();
   const ql = String(parsed.lastName || '').toUpperCase().replace(/[^A-Z]/g, '');
@@ -590,8 +749,9 @@ function sameNameCandidates(records, doctorName, zip, { max = 4 } = {}) {
     return z.slice(0, 2) === qz.slice(0, 2) && Math.abs(Number(z.slice(0, 3)) - Number(qz.slice(0, 3))) <= 3;
   };
   const dentalHint = DENTAL_ASK_RE.test(String(doctorName || ''));
+  const askedSpec = specialty || extractAskedSpecialty(doctorName);
   const seen = new Set();
-  const people = (records || []).filter((r) => {
+  let people = (records || []).filter((r) => {
     if (!r || r.enumeration_type === 'NPI-2' || seen.has(r.number)) return false;
     const b = r.basic || {};
     const fn = String(b.first_name || '').toUpperCase();
@@ -601,25 +761,91 @@ function sameNameCandidates(records, doctorName, zip, { max = 4 } = {}) {
     seen.add(r.number);
     return true;
   });
+  if (askedSpec) {
+    const specHits = people.filter((r) => specialtyAgrees(askedSpec, r) === true);
+    if (specHits.length === 1) return [];
+    if (specHits.length >= 2) people = specHits;
+  }
   if (people.length < 2) return [];
   const isDent = (r) => /dentist/i.test((r.taxonomies || []).map((t) => t.desc || '').join(' ')) || DENTIST_CRED_RE.test(String(r.basic?.credential || ''));
   if (dentalHint && people.filter(isDent).length === 1) return [];
   const zDist = (r) => (qz ? Math.abs(Number(locationZip(r) || 99999) - Number(qz)) : 0);
-  const ordered = [...people].sort((a, b) => (dentalHint ? (isDent(b) - isDent(a)) : 0) || zDist(a) - zDist(b));
-  return ordered.slice(0, max).map((r) => {
-    const loc = (r.addresses || []).find((a) => a.address_purpose === 'LOCATION') || {};
-    const b = r.basic || {};
-    const name = [b.first_name, b.middle_name, b.last_name].filter(Boolean).join(' ').toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase());
-    return {
-      name: `${name}${b.credential ? `, ${String(b.credential).replace(/\./g, '')}` : ''}`,
-      npi: r.number,
-      specialty: ((r.taxonomies || []).find((t) => t.primary) || (r.taxonomies || [])[0] || {}).desc || '',
-      city: String(loc.city || '').toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase()),
-      spelling: false,
-      sameName: true,
-      isDentist: isDent(r),
-    };
+  const specRank = (r) => (askedSpec && specialtyAgrees(askedSpec, r) === true ? 0 : 1);
+  const ordered = [...people].sort((a, b) => specRank(a) - specRank(b) || (dentalHint ? (isDent(b) - isDent(a)) : 0) || zDist(a) - zDist(b));
+  return ordered.slice(0, max).map((r) => candidateFromRecord(r));
+}
+
+/**
+ * Pick the NPPES record that matches the specialty she named, then the one nearest the client ZIP.
+ * Several specialty matches → ask (never a silent pick). Zero specialty matches → ask, never the
+ * wrong specialty (CRNA for "Surgeon").
+ */
+function selectNpiRecords(records, doctorName, zip, { specialty, max = 4 } = {}) {
+  const parsed = parseName(cleanDoctorQuery(doctorName));
+  const asked = specialty || extractAskedSpecialty(doctorName);
+  const ranked = rankResults(records || [], {
+    zip,
+    firstName: parsed.firstName,
+    middleName: parsed.middleName,
+    specialty: asked,
   });
+  if (!asked) {
+    const same = sameNameCandidates(ranked, doctorName, zip);
+    if (same.length >= 2) return { pick: [], ask: same };
+    return { pick: ranked, ask: [] };
+  }
+  const specHits = ranked.filter((r) => specialtyAgrees(asked, r) === true);
+  if (specHits.length === 1) {
+    return { pick: specHits, ask: [] };
+  }
+  if (specHits.length >= 2) {
+    const same = sameNameCandidates(specHits, doctorName, zip, { specialty: asked });
+    if (same.length >= 2) return { pick: [], ask: same };
+    return { pick: specHits, ask: [] };
+  }
+  const same = sameNameCandidates(ranked, doctorName, zip);
+  const ask = same.length ? same : ranked.slice(0, max).map((r) => candidateFromRecord(r));
+  return { pick: [], ask };
+}
+
+/**
+ * A directory listed a same-name (and, when she named one, same-specialty) provider under a
+ * different NPI than the one we resolved. That is not proof of Out — flag it.
+ */
+function sameNameDirectoryHit({ askedName, specialty, lookedUpNpi, hits } = {}) {
+  const parsed = parseName(cleanDoctorQuery(askedName));
+  const qf = String(parsed.firstName || '').toUpperCase();
+  const ql = String(parsed.lastName || '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (!qf || !ql) return null;
+  const askedSpec = specialty || extractAskedSpecialty(askedName);
+  const looked = String(lookedUpNpi || '');
+  for (const h of hits || []) {
+    const npi = String(h.npi || h.NPI || h.number || h.providerNpi || '');
+    if (!npi || npi === looked) continue;
+    const name = String(h.name || h.providerName || h.ProviderName || (h.basic ? displayName(h) : '') || '');
+    const pn = parseName(cleanDoctorQuery(name));
+    const fn = String(pn.firstName || '').toUpperCase();
+    const ln = String(pn.lastName || '').toUpperCase().replace(/[^A-Z]/g, '');
+    if (fn && fn !== qf) continue;
+    if (ln && !ln.includes(ql) && !ql.includes(ln)) continue;
+    if (!fn && !ln) {
+      const blob = name.toUpperCase().replace(/[^A-Z]/g, '');
+      if (!blob.includes(qf) || !blob.includes(ql)) continue;
+    }
+    if (askedSpec) {
+      const rec = h.taxonomies
+        ? h
+        : { taxonomies: [{ desc: h.specialty || h.Specialty || h.providerSpecialties || '', primary: true, code: h.taxonomyCode || h.code || '' }] };
+      if (specialtyAgrees(askedSpec, rec) === false) continue;
+    }
+    return {
+      npi,
+      name: name || displayName(h) || npi,
+      specialty: h.specialty || ((h.taxonomies || []).find((t) => t.primary) || {}).desc || '',
+      source: h.source || '',
+    };
+  }
+  return null;
 }
 
 module.exports = {
@@ -650,4 +876,11 @@ module.exports = {
   rankOrgResults,
   resolveNpiRecords,
   areaSurnamePartMatches,
+  extractAskedSpecialty,
+  specialtyAgrees,
+  taxonomyDescriptionFor,
+  nearbyNameMatches,
+  selectNpiRecords,
+  sameNameDirectoryHit,
+  candidateFromRecord,
 };
