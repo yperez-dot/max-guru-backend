@@ -462,7 +462,16 @@ function startNpiChecks(rec, { zip, planYear, guestPlanIds, rank = 0 }) {
       (v) => { state.fhirFailed = v.failed; state.fhir = v.hits; state.devotedNetworks = v.devotedNetworks || null; },
       () => { state.fhirFailed = FHIR_CARRIERS.map((c) => c.name); state.fhir = []; },
     ),
-    track('doctorsResult', limited('doctors', () => queryDoctorsHcp(npi, { zip }), rank), { inNetwork: false, error: 'request_failed' }),
+    track('doctorsResult', limited('doctors', () => queryDoctorsHcp(npi, { zip }).then((pdf) => {
+      if (pdf && (pdf.inNetwork || pdf.error)) return pdf;
+      return mergeCompletePdfWithMedicareGov({
+        pdf: { ...pdf, status: 'checked' },
+        npi,
+        zip,
+        year: planYear,
+        contractPrefix: 'H4140',
+      });
+    }), rank), { inNetwork: false, error: 'request_failed' }),
     track('aetnaResult', retried('aetna', () => queryAetnaPublic(npi, { zip, lastName: rec.lastName, year: planYear })), { inNetwork: false, plans: [], error: 'request_failed' }),
     track('simplyResult', retried('simply', () => querySimplyFindcare(npi, { zip, lastName: rec.lastName })), { inNetwork: false, plans: [], error: 'request_failed' }),
     track('uhcResult', retried('uhc', () => queryUhcGuest(npi, { zip, year: planYear, planIds: guestPlanIds }).then((guest) => mergeGuestMissWithMedicareGov({
@@ -802,7 +811,20 @@ function structuredFor(doctorName, providerResults, { status, sunfireLabels = []
         medicareGovBlocked: Boolean(firstProvider.careplusResult && firstProvider.careplusResult.medicareGovBlocked),
         planLevelOnly: Boolean(firstProvider.careplusResult && firstProvider.careplusResult.planLevelOnly),
       },
-      { carrier: DOCTORS_PLAN_LABEL, inNetwork: firstProvider.inNetworkFor.includes(DOCTORS_PLAN_LABEL), status: (firstProvider.lookupErrors || []).includes('Doctors HealthCare Plans') ? 'failed' : 'checked' },
+      {
+        carrier: DOCTORS_PLAN_LABEL,
+        inNetwork: firstProvider.inNetworkFor.includes(DOCTORS_PLAN_LABEL)
+          || Boolean(firstProvider.doctorsResult && firstProvider.doctorsResult.inNetwork),
+        status: (firstProvider.lookupErrors || []).includes('Doctors HealthCare Plans')
+          || (firstProvider.doctorsResult && firstProvider.doctorsResult.error)
+          ? 'failed'
+          : 'checked',
+        source: (firstProvider.doctorsResult && firstProvider.doctorsResult.source) || '',
+        plans: (firstProvider.doctorsResult && firstProvider.doctorsResult.plans) || [],
+        bothSourcesMiss: Boolean(firstProvider.doctorsResult && firstProvider.doctorsResult.bothSourcesMiss),
+        medicareGovBlocked: Boolean(firstProvider.doctorsResult && firstProvider.doctorsResult.medicareGovBlocked),
+        planLevelOnly: Boolean(firstProvider.doctorsResult && firstProvider.doctorsResult.planLevelOnly),
+      },
       {
         carrier: AETNA_PLAN_LABEL,
         inNetwork: firstProvider.inNetworkFor.some((p) => /aetna/i.test(p)) && !(firstProvider.aetnaResult && firstProvider.aetnaResult.locationOon),

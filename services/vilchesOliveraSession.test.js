@@ -97,10 +97,12 @@ describe('Vilches-Olivera: "did you doctors plan?" is a Doctors HealthCare ask',
 });
 
 describe('Vilches-Olivera: all-carrier answers always report Doctors HealthCare', () => {
-  it('a finished miss is Not in network (not listed), not silent', () => {
+  it('a finished miss without medicare.gov is not confirmed, not silent', () => {
     const line = formatDoctorsNetworkLine({ inNetwork: false, matches: [], error: null, source: 'live' }, '33125');
     assert.match(line, /Doctors HealthCare/);
-    assert.match(line, /Not in network \(not listed\)/);
+    assert.match(line, /not confirmed \(not Out\)/);
+    assert.doesNotMatch(line, /Not in network \(not listed\)/);
+    assert.match(formatDoctorsNetworkLine({ inNetwork: false, bothSourcesMiss: true }, '33125'), /Not in network \(not listed\)/);
   });
 
   it('a PDF miss and an In hit both get a line', () => {
@@ -131,7 +133,7 @@ describe('Vilches-Olivera: all-carrier answers always report Doctors HealthCare'
     });
     assert.match(text, /In-network for: Humana, HealthSun/);
     assert.match(text, /Doctors HealthCare/);
-    assert.match(text, /Not in network \(not listed\)/);
+    assert.match(text, /not confirmed \(not Out\)/);
   });
 });
 

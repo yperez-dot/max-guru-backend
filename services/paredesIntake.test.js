@@ -372,12 +372,57 @@ test('Villa confirm-which-one stays pending; a dentist is never auto-picked with
   assert.deepEqual(ask.pick, []);
   assert.ok(ask.ask.length >= 1);
   assert.equal(ask.ask[0].npi, '1841580453');
+  assert.match(String(ask.ask[0].specialty), /dentist/i);
+  assert.match(String(ask.ask[0].city), /miami/i);
   const silent = selectNpiRecords([dentist], 'Alessandro Villa', '33126');
   assert.deepEqual(silent.pick, []);
   assert.ok(silent.ask.length >= 1);
   const medical = selectNpiRecords([dentist, md], 'Alessandro Villa', '33126');
   assert.equal(medical.pick.length, 1);
   assert.equal(medical.pick[0].number, '1991991991');
+  const sel = N.selectComparison([{
+    requestedName: 'Alessandro Villa (confirm which one)',
+    doctorName: 'Alessandro Villa',
+    status: 'not_found',
+    suggestions: ask.ask,
+  }], RERUN, { answered: true });
+  const q = [sel.doctorQuestion, ...(sel.questions || [])].filter(Boolean).join('\n');
+  assert.match(q, /No exact match for:/);
+  assert.match(q, /Alessandro Villa/);
+  assert.match(q, /Dentist/);
+  assert.match(q, /Miami/);
+  assert.match(q, /NPI 1841580453/);
+});
+
+test('Doctors PDF miss without medicare.gov is ❔ on H4140-022', () => {
+  const pita = {
+    requestedName: 'Julio C Pita',
+    doctorName: 'JULIO C PITA',
+    npi: '1134157407',
+    status: 'done',
+    inNetworkPlans: [],
+    outOfNetworkPlans: [],
+    carriersIn: [],
+    networks: [{
+      carrier: 'Doctors HealthCare Plans',
+      inNetwork: false,
+      status: 'checked',
+      bothSourcesMiss: false,
+    }],
+  };
+  const pending = N.namedPlanColumns(
+    [{ planId: 'H4140-022', name: 'Doctors DrMax-Dade (H4140-022)' }],
+    [],
+    [pita],
+  );
+  assert.ok(pending[0].notConfirmed.includes('Julio C Pita') || pending[0].unknown.includes('Julio C Pita'));
+  assert.ok(!pending[0].out.includes('Julio C Pita'));
+  const dual = N.namedPlanColumns(
+    [{ planId: 'H4140-022', name: 'Doctors DrMax-Dade (H4140-022)' }],
+    [],
+    [{ ...pita, networks: [{ ...pita.networks[0], bothSourcesMiss: true }] }],
+  );
+  assert.ok(dual[0].out.includes('Julio C Pita'));
 });
 
 test('Pita note drops the "not confirmed on all of them" clause', () => {

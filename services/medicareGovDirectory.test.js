@@ -66,6 +66,18 @@ describe('medicare.gov second source for carrier directories', () => {
     assert.deepEqual(r.plans, ['H0982-007']);
   });
 
+  it('Doctors H4140 PDF miss + medicare.gov miss → bothSourcesMiss', async () => {
+    const r = await mergeCompletePdfWithMedicareGov({
+      pdf: { status: 'checked', inNetwork: false, matches: [], source: 'pdf_miss' },
+      npi: '1134157407',
+      zip: '33126',
+      contractPrefix: 'H4140',
+      medicareGovLookup: async () => ({ checked: true, listedPlanIds: [] }),
+    });
+    assert.equal(r.bothSourcesMiss, true);
+    assert.equal(r.inNetwork, false);
+  });
+
   it('guest miss + skipped medicare.gov drops outOfNetworkPlans (cell stays ❔)', async () => {
     const r = await mergeGuestMissWithMedicareGov({
       guest: { inNetwork: false, plans: [], outOfNetworkPlans: ['UHC MedicareMax (H5420-001)'], source: 'guest' },

@@ -75,7 +75,7 @@ test('each table\'s Export exports THAT table — the older HMO table, not the n
   const hmo = await run(['rank the HMOs, top 5']);
   const ppo = await run(['rank the HMOs, top 5', 'only PPOs']);
   const hmoIds = H.gridHeaderIds(hmo.chat.grid);
-  assert.deepEqual(hmoIds, ['H5420-001', 'H1036-054C', 'H4140-022']);
+  assert.deepEqual(hmoIds, ['H5420-001', 'H4140-022', 'H1036-054C']);
   const offerA = { role: 'offer', content: 'export', tableId: 'tA', plans: hmoIds.map((planId) => ({ planId })) };
   const offerB = { role: 'offer', content: 'export', tableId: 'tB', plans: PPOS.map((planId) => ({ planId })) };
   const history = [

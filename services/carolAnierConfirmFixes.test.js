@@ -309,14 +309,14 @@ function assertKept(parsed, last, expected) {
 
 const PRESERVE_LASTS = [
   ['Gil', { 'H5420-001': 'in', 'H1609-093': 'in', 'H5431-001': 'in', 'H4140-022': 'in' }],
-  ['Taubman', { 'H5420-001': 'in', 'H1609-093': 'not_confirmed', 'H5431-001': 'out', 'H4140-022': 'out' }],
-  ['Busse', { 'H5420-001': 'in', 'H1609-093': 'in', 'H5431-001': 'in', 'H4140-022': 'out' }],
+  ['Taubman', { 'H5420-001': 'in', 'H1609-093': 'not_confirmed', 'H5431-001': 'out', 'H4140-022': 'not_confirmed' }],
+  ['Busse', { 'H5420-001': 'in', 'H1609-093': 'in', 'H5431-001': 'in', 'H4140-022': 'not_confirmed' }],
   ['Ojeda', { 'H5420-001': 'in', 'H1609-093': 'in', 'H5431-001': 'in', 'H4140-022': 'in' }],
   // Hooks Aetna stays ❔ when H1609-093 is absent from the successful plan list.
-  ['Hooks', { 'H5420-001': 'in', 'H1609-093': 'not_confirmed', 'H5431-001': 'out', 'H4140-022': 'out' }],
+  ['Hooks', { 'H5420-001': 'in', 'H1609-093': 'not_confirmed', 'H5431-001': 'out', 'H4140-022': 'not_confirmed' }],
   ['Bostock', { 'H5420-001': 'out', 'H1609-093': 'in', 'H5431-001': 'in', 'H4140-022': 'in' }],
-  ['Valdes', { 'H5420-001': 'in', 'H1609-093': 'in', 'H5431-001': 'in', 'H4140-022': 'out' }],
-  ['Almerico', { 'H5420-001': 'in', 'H1609-093': 'in', 'H5431-001': 'in', 'H4140-022': 'out' }],
+  ['Valdes', { 'H5420-001': 'in', 'H1609-093': 'in', 'H5431-001': 'in', 'H4140-022': 'not_confirmed' }],
+  ['Almerico', { 'H5420-001': 'in', 'H1609-093': 'in', 'H5431-001': 'in', 'H4140-022': 'not_confirmed' }],
 ];
 
 describe('20 parenthetical specialty is stripped before name compare', () => {

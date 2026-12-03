@@ -1,6 +1,6 @@
-// Doctors HealthCare + Devoted: a finished directory check that does not list the NPI is ❌ Not in network (not listed);
-// a failed or pending check stays ❔ unchecked. Live bug 2026-10-06: all 7 doctors showed
-// "❔ not confirmed" on Doctors + Devoted although 4 / 3 of them are listed.
+// Doctors HealthCare: a PDF miss without medicare.gov is ❔ not confirmed; both sources missed → ❌.
+// Devoted FHIR miss can still be ❌. Failed or pending checks stay ❔ unchecked.
+// Live bug 2026-10-06: all 7 doctors showed "❔ not confirmed" on Doctors + Devoted although 4 / 3 of them are listed.
 const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const n = require('./doctorPlanNarrow');
@@ -20,13 +20,13 @@ const doc = (name, carriersIn, extra = {}) => ({
 const rowOf = (text, name) => text.split('\n').find((l) => l.startsWith(`| ${name}`)).split('|').map((c) => c.trim()).slice(1, -1);
 
 describe('Doctors + Devoted cells', () => {
-  it('listed → ✅ In; finished and not listed → ❌ Not in network (not listed)', () => {
+  it('listed → ✅ In; Doctors PDF miss without medicare.gov is ❔; Devoted FHIR miss is ❌', () => {
     const t = n.batchSummaryForModel([
       doc('Juan Diego Cedeno', ['Doctors HealthCare Plans', 'Devoted Health']),
       doc('Dileep Yavagal', []),
     ], ASK, {}).text;
     assert.deepEqual(rowOf(t, 'Juan Diego Cedeno').slice(1), ['❌ Not in network (not listed)', '✅ In', '❔ unchecked', '❔ not confirmed']);
-    assert.deepEqual(rowOf(t, 'Dileep Yavagal').slice(1), ['❌ Not in network (not listed)', '❌ Not in network (not listed)', '❔ unchecked', '❌ Not in network (not listed)']);
+    assert.deepEqual(rowOf(t, 'Dileep Yavagal').slice(1), ['❌ Not in network (not listed)', '❔ not confirmed', '❔ unchecked', '❌ Not in network (not listed)']);
   });
 
   it('a failed Devoted FHIR call or failed Doctors list stays ❔ unchecked, never Out', () => {
@@ -50,11 +50,23 @@ describe('Doctors + Devoted cells', () => {
     assert.equal(rowOf(pending, 'Dileep Yavagal')[4], '⏱ timed out');
   });
 
-  it('Doctors is one network for all plans: a finished list that omits the NPI is Out for a Doctors C-SNP too', () => {
+  it('Doctors C-SNP PDF miss without medicare.gov is ❔, not ❌', () => {
     const ask = 'Compare Doctors HealthCare Plan C-SNP H4140-015 and Devoted CORE H1290-001 for these doctors';
     const t = n.batchSummaryForModel([doc('Dileep Yavagal', [])], ask, {}).text;
     const cells = rowOf(t, 'Dileep Yavagal');
-    assert.ok(/Not in network \(not listed\)/.test(cells[1]), `Doctors C-SNP cell was ${cells[1]}`);
+    assert.match(cells[1], /not confirmed|unchecked/);
+    assert.doesNotMatch(cells[1], /Not in network \(not listed\)/);
+  });
+
+  it('Doctors PDF + medicare.gov both missed is ❌', () => {
+    const t = n.batchSummaryForModel([
+      doc('Dileep Yavagal', [], {
+        networks: [{
+          carrier: 'Doctors HealthCare Plans', inNetwork: false, status: 'checked', bothSourcesMiss: true,
+        }],
+      }),
+    ], ASK, {}).text;
+    assert.match(rowOf(t, 'Dileep Yavagal')[2], /Not in network \(not listed\)/);
   });
 });
 

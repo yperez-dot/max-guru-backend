@@ -2417,12 +2417,13 @@ function namedPlanColumns(named, matrix, doctors) {
         ),
         partialDirectory: (isPartialDirectory(d, carrier) || incompleteGuest) && (dirDone || carrierWasAttempted(d, carrier)),
         orgCompleteMiss: carrier === 'HealthSun' && doctorIsOrg(d),
-        // UHC / Solis / Humana: ❌ only when medicare.gov was also checked (Mr. Paredes).
-        // A stub/saved Out with no network object is treated as a finished both-source miss.
+        // ❌ only when both the carrier directory and medicare.gov missed — no carrier exception
+        // (Yahoska / Mr. Paredes, 2026-12-03: Doctors PDF-alone was still ❌). A stub/saved Out
+        // with no network object is a finished both-source miss for UHC / Solis / Humana only.
         bothSourcesMiss: Boolean(net && net.bothSourcesMiss)
           || (!net && /^(UnitedHealthcare|Solis|Humana)$/.test(carrier)
             && (outIds.has(key) || (carrier === 'UnitedHealthcare' && uhcUnlisted(d)))),
-        secondSourceNotRequired: !/^(UnitedHealthcare|Solis|Humana)$/.test(carrier),
+        secondSourceNotRequired: !/^(UnitedHealthcare|Solis|Humana|Doctors HealthCare)$/.test(carrier),
       });
       if (status === NS.STATUS.IN) col.in.push(who);
       else if (status === NS.STATUS.OUT) col.out.push(who);
