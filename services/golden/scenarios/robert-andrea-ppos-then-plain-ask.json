@@ -421,8 +421,8 @@
   "serverReruns": true,
   "chatGridPlans": [
    "H5420-001",
-   "H1036-054C",
-   "H4140-022"
+   "H4140-022",
+   "H1036-054C"
   ],
   "chatExcludes": [
    "left out since",

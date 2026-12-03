@@ -1718,19 +1718,23 @@ Earlier: all four In network on UHC H5420-001.
       assert.equal(person.statuses[0], 'Not confirmed');
     });
 
-    it('Doctors DrMax-Dade / Devoted: a finished directory miss for a person is Out (matches chat table); failed/pending stays Not confirmed', () => {
-      const plans = loadPlans().filter((p) => /^H4140-022|^H1290-001/.test(String(p.planId || p.id || '').toUpperCase()));
+    it('Doctors PDF miss without medicare.gov is Not confirmed; Devoted FHIR miss is Out; bothSourcesMiss is Out', () => {
+      const doctorsPlan = loadPlans().find((p) => /^H4140-022/.test(String(p.planId || p.id || '').toUpperCase()));
+      const devotedPlan = loadPlans().find((p) => /^H1290-001/.test(String(p.planId || p.id || '').toUpperCase()));
+      const plans = [doctorsPlan, devotedPlan].filter(Boolean);
       assert.equal(plans.length, 2);
-      const lookup = (name, status) => ({ doctorName: name, networks: [
-        { carrier: 'Doctors HealthCare Plans', inNetwork: false, status },
+      const lookup = (name, status, extra = {}) => ({ doctorName: name, networks: [
+        { carrier: 'Doctors HealthCare Plans', inNetwork: false, status, ...extra },
         { carrier: 'Devoted Health', inNetwork: false, status },
       ] });
       const [checked, failed, pending] = ['checked', 'failed', 'pending'].map((st, i) => exp.doctorsFromProviderLookups([lookup(`Dileep Yavagal${i}`, st)], plans)[0]);
-      assert.deepEqual(checked.statuses, ['Not in network (not listed)', 'Not in network (not listed)']);
+      assert.deepEqual(checked.statuses, ['Not confirmed', 'Not in network (not listed)']);
       assert.ok(failed.statuses.every((x) => x !== 'Not in network (not listed)'));
       assert.ok(pending.statuses.every((x) => x !== 'Not in network (not listed)'));
       const clinic = exp.doctorsFromProviderLookups([lookup('Miami Neurology & Rehab', 'checked')], plans)[0];
       assert.ok(clinic.statuses.every((x) => x !== 'Not in network (not listed)'));
+      const dual = exp.doctorsFromProviderLookups([lookup('Dileep Dual', 'checked', { bothSourcesMiss: true })], plans)[0];
+      assert.equal(dual.statuses[0], 'Not in network (not listed)');
     });
 
     it('Solis: a name-index listing is In; a miss is Out only when medicare.gov also missed', () => {
@@ -1754,14 +1758,15 @@ Earlier: all four In network on UHC H5420-001.
       assert.equal(clinic.statuses[0], 'Not in network (not listed)');
     });
 
-    it('a clinic the carrier lists as out of network stays Out of network', () => {
+    it('a clinic the carrier lists as out of network stays Out of network only when medicare.gov also missed', () => {
       const plans = doctorsPlans();
       const id = exp.displayContractPbp(plans[0]);
-      const docs = exp.doctorsFromProviderLookups(
-        [{ doctorName: 'Miami Neurology & Rehab', networks: [{ carrier: 'Doctors HealthCare Plans', inNetwork: false, outOfNetworkPlans: [id] }] }],
+      const run = (extra) => exp.doctorsFromProviderLookups(
+        [{ doctorName: 'Miami Neurology & Rehab', networks: [{ carrier: 'Doctors HealthCare Plans', inNetwork: false, outOfNetworkPlans: [id], ...extra }] }],
         plans
-      );
-      assert.equal(docs[0].statuses[0], 'Not in network (not listed)');
+      )[0].statuses[0];
+      assert.equal(run({}), 'Not confirmed');
+      assert.equal(run({ bothSourcesMiss: true }), 'Not in network (not listed)');
     });
   });
 });

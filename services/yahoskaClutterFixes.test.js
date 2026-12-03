@@ -160,6 +160,15 @@ describe('4. One export card; no Excel/PDF prompt (buttons already exist)', () =
     assert.doesNotMatch(HTML, /if \(lastTable && \(lastTable\.plans \|\| \[\]\)\.length\) more\.push\(tableOffer\(lastTable\)\)/);
     assert.doesNotMatch(HTML, /data-testid="show-quantity-limits"/);
     assert.doesNotMatch(HTML, /data-testid="ql-offer"/);
+    // Comparison replies must not append Export Excel / Export PDF / Dismiss — the card already has buttons
+    // (Yahoska / Mr. Paredes, 2026-12-03). Explicit "export" still uses tableOffer(payload / lastTable).
+    const cmpSlice = HTML.slice(
+      HTML.indexOf('Comparison card already has Export Excel / PDF'),
+      HTML.indexOf('Comparison card already has Export Excel / PDF') + 420,
+    );
+    assert.match(cmpSlice, /nextMsgs = \[\.\.\.keepTableOffers\(newHistory\), assistantMsg\]/);
+    assert.doesNotMatch(cmpSlice, /tableOffer\(/);
+    assert.match(HTML, /skipStale/);
   });
 });
 

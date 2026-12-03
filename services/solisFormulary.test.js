@@ -57,4 +57,14 @@ describe('Solis 2027 formulary index (Yahoska sent the PDF, 2026-10-07)', () => 
     assert.ok(combo.every((v) => /benazepril/i.test(v.matchedName)));
     assert.equal(solisFormularyLookup('amlodipine-benazepril', 'H0982-007', 2027).tier, 1);
   });
+
+  it('Toujeo / Toujeo SoloStar is T3 on the 2027 book, never a miss for the brand alone', () => {
+    const solo = solisFormularyLookup('Toujeo SoloStar', 'H0982-022', 2027);
+    assert.equal(solo.tier, 3);
+    assert.match(solo.matchedName, /toujeo solostar/i);
+    const brand = solisFormularyLookup('Toujeo', 'H0982-022', 2027);
+    assert.equal(brand.tier, 3);
+    assert.match(brand.matchedName, /toujeo solostar/i);
+    assert.doesNotMatch(brand.matchedName, /max/i);
+  });
 });

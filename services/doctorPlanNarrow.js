@@ -1688,6 +1688,8 @@ function comparisonFollowUpRaw(messages) {
     }
     if (REMOVAL_YES_RE.test(latest) && (() => { const a = [...msgs.slice(0, lastUserAt)].reverse().find((m) => m && m.role === 'assistant'); return a && REMOVAL_Q_RE.test(messageText(a)); })()) reasons.push('she confirmed the plan removal');
     if (planAsk.length && !reasons.length) reasons.push(`plans she named: ${planAsk.join(', ')}`);
+    const checkDrugs = typeof LW.medChecksIn === 'function' ? LW.medChecksIn(latest) : [];
+    if (checkDrugs.length) reasons.push(`check ${checkDrugs.join(', ')} on the current table`);
     // "Please remove Doctors DrMax-Dade · H4140-022 from her comparison": re-run now, without that column.
     if (!reasons.length) {
       const wk2 = workupFacts(msgs.slice(0, lastUserAt + 1));
@@ -1699,6 +1701,12 @@ function comparisonFollowUpRaw(messages) {
     for (const [from, to] of subs) names = names.map((nm) => (sameDoctorName(nm, from) ? to : nm));
     const zip = f.zip || (msgs.slice(0, lastUserAt + 1).map(messageText).join(' ').match(/\b(3\d{4})\b/) || [])[1] || '';
     const npis = {};
+    for (const d of f.doctors || []) {
+      if (d && d.npi) {
+        const hit = names.find((nm) => sameDoctorName(nm, d.name) || plainWords(nm).join(' ') === plainWords(d.name).join(' '));
+        if (hit) npis[hit] = d.npi;
+      }
+    }
     for (const nm of names) for (const [asked, npi] of Object.entries(confirmed)) if (sameDoctorName(nm, asked)) npis[nm] = npi;
     for (const nm of names) if (pickNpis[nm]) npis[nm] = pickNpis[nm];
     // One entry per doctor: a corrected spelling that lands on a name already listed is that name.
@@ -1739,11 +1747,13 @@ function comparisonFollowUpRaw(messages) {
     const medsListed = (
       /\b(?:meds?|medications?|medicines?|rx|drugs?|prescriptions?|medicamentos?)\b\s*(?::|-\s)/i.test(latest)
       || (typeof LW.medAddsIn === 'function' && LW.medAddsIn(latest).length > 0)
-    ) && R.medsFromAsk(latest).length > 0;
+      || (typeof LW.medChecksIn === 'function' && LW.medChecksIn(latest).length > 0)
+    ) && (R.medsFromAsk(latest).length > 0 || (typeof LW.medChecksIn === 'function' && LW.medChecksIn(latest).length > 0));
     const wkMeds = wk ? R.medsFromAsk(messageText(msgs.slice(0, lastUserAt + 1).find((m) => m && m.role === 'user' && /structured facts only/i.test(messageText(m))) || { content: '' })) : [];
     const prevAText = prevAssistant ? messageText(prevAssistant) : '';
     const medCorrected = LW.medSubstitutionsIn(latest, wkMeds).length > 0
       || (typeof LW.medAddsIn === 'function' && LW.medAddsIn(latest).length > 0)
+      || (typeof LW.medChecksIn === 'function' && LW.medChecksIn(latest).length > 0)
       || LW.medRemovalsIn(latest, wkMeds).length > 0
       || LW.acceptedNameCheckMeds(latest, prevAText, wkMeds).length > 0;
     // A plan add / remove on the saved table ("remove aetna and add … H1036-121"): the same full re-run, so the
@@ -1766,6 +1776,47 @@ function comparisonFollowUpRaw(messages) {
       return { reason, doctors: picked.doctors, zip: wk.zip || newestZip(msgs.slice(0, lastUserAt + 1)), ...(Object.keys(picked.npis).length ? { npis: picked.npis } : {}) };
     }
   }
+  // "Check Toujeo" after a drug question / on a live table: re-run that table and price the drug
+  // even when structured-facts workup context is missing (Yahoska / Mr. Paredes, 2026-12-03).
+  const drugChecks = typeof LW.medChecksIn === 'function' ? LW.medChecksIn(latest) : [];
+  if (drugChecks.length) {
+    let names = doctorListBefore(msgs, lastUserAt);
+    let zip = newestZip(msgs.slice(0, lastUserAt + 1));
+    const { parseCompareAsk } = require('./compareJobs');
+    if (names.length < 2) {
+      for (let i = lastUserAt; i >= 0; i -= 1) {
+        const m = msgs[i];
+        if (!m || m.role !== 'user') continue;
+        const f = parseCompareAsk(messageText(m));
+        if (f.doctors.length >= 2) {
+          names = f.doctors.map((d) => d.name);
+          zip = zip || f.zip || '';
+          break;
+        }
+      }
+    }
+    if (names.length) {
+      const npis0 = {};
+      const fNpis = (() => {
+        for (let i = lastUserAt; i >= 0; i -= 1) {
+          const m = msgs[i];
+          if (!m || m.role !== 'user') continue;
+          const f = parseCompareAsk(messageText(m));
+          if (f.doctors && f.doctors.some((d) => d.npi)) {
+            for (const d of f.doctors) if (d.npi) npis0[d.name] = d.npi;
+            break;
+          }
+        }
+        return npis0;
+      })();
+      return {
+        reason: `check ${drugChecks.join(', ')} on the current table`,
+        doctors: names,
+        zip,
+        ...(Object.keys(fNpis).length ? { npis: fNpis } : {}),
+      };
+    }
+  }
   return null;
 }
 
@@ -1775,6 +1826,8 @@ function workupDoctorCheck(msgs, lastUserAt) {
   if (!wk || !wk.doctors.length || !wk.plans.length) return null;
   const latest = messageText(msgs[lastUserAt]);
   if (isWorkupMessage(latest) || !NETWORK_CHECK_RE.test(latest)) return null;
+  // "Check Toujeo" is a drug re-price, never a doctor/plan check (Yahoska / Mr. Paredes, 2026-12-03).
+  if (typeof LW.medChecksIn === 'function' && LW.medChecksIn(latest).length) return null;
   const core = (nm) => plainWords(String(nm || '').split(/\s+[-–—]\s+/)[0]);
   const words = plainWords(latest);
   const named = wk.doctors.filter((d) => { const c = core(d); const last = c[c.length - 1]; return last && last.length >= 3 && words.includes(last); });
@@ -2364,12 +2417,13 @@ function namedPlanColumns(named, matrix, doctors) {
         ),
         partialDirectory: (isPartialDirectory(d, carrier) || incompleteGuest) && (dirDone || carrierWasAttempted(d, carrier)),
         orgCompleteMiss: carrier === 'HealthSun' && doctorIsOrg(d),
-        // UHC / Solis / Humana: ❌ only when medicare.gov was also checked (Mr. Paredes).
-        // A stub/saved Out with no network object is treated as a finished both-source miss.
+        // ❌ only when both the carrier directory and medicare.gov missed — no carrier exception
+        // (Yahoska / Mr. Paredes, 2026-12-03: Doctors PDF-alone was still ❌). A stub/saved Out
+        // with no network object is a finished both-source miss for UHC / Solis / Humana only.
         bothSourcesMiss: Boolean(net && net.bothSourcesMiss)
           || (!net && /^(UnitedHealthcare|Solis|Humana)$/.test(carrier)
             && (outIds.has(key) || (carrier === 'UnitedHealthcare' && uhcUnlisted(d)))),
-        secondSourceNotRequired: !/^(UnitedHealthcare|Solis|Humana)$/.test(carrier),
+        secondSourceNotRequired: !/^(UnitedHealthcare|Solis|Humana|Doctors HealthCare)$/.test(carrier),
       });
       if (status === NS.STATUS.IN) col.in.push(who);
       else if (status === NS.STATUS.OUT) col.out.push(who);
@@ -3950,7 +4004,7 @@ function mustKeepCoverageNote(doctors, columns, msgs) {
     const outN = cols.filter((p) => (p.out || []).includes(who)).length;
     const ncN = cols.filter((p) => (p.notConfirmed || []).includes(who)).length;
     if (outN && !inN) {
-      bits.push(`${who} is not in network on ${outN} of ${cols.length} checked plan${cols.length === 1 ? '' : 's'}${ncN ? ` (${ncN} still not confirmed)` : ''} — not "not confirmed on all of them". I can search other 2027 plans where they ARE in network — want me to?`);
+      bits.push(`${who} is not in network on ${outN} of ${cols.length} checked plan${cols.length === 1 ? '' : 's'}${ncN ? ` (${ncN} still not confirmed)` : ''}. I can search other 2027 plans where they ARE in network — want me to?`);
     }
   }
   return bits[0] || '';
@@ -4259,14 +4313,21 @@ function drugCell(row, unsureNotCovered, result, opts = {}) {
       : oneStrengthCell(row, result, { showQl: opts.showQl });
   }
   const unknown = restrictionsUnknown(row) ? ` ${PA_QL_UNKNOWN}` : '';
-  const mixed = row.mixedProducts ? ' varies by product' : '';
+  const insulin = (typeof EXP.isInsulinDrug === 'function')
+    && EXP.isInsulinDrug((result && (result.drugName || result.inputName)) || (row && (row.drugName || row.query)) || '');
+  const mixed = (row.mixedProducts && !insulin) ? ' varies by product' : '';
   if (result && result.edDrug && row.edLabel) {
     if (!(row.verified && row.tier)) return row.edLabel;
-    return `${row.edLabel} ${EXP.formatMedCell(row, null, { showQl: opts.showQl })}${mixed}${unknown}`.replace(/\s+/g, ' ').trim();
+    return `${row.edLabel} ${EXP.formatMedCell(row, null, { showQl: opts.showQl, drugName: (result && result.drugName) || '' })}${mixed}${unknown}`.replace(/\s+/g, ' ').trim();
   }
-  if (row.verified && row.coverage === 'not_covered') return unsureNotCovered ? 'Confirm' : 'Not covered';
+  if (row.verified && row.coverage === 'not_covered') {
+    // Insulin: IRA $35 cap applies when covered; an unverified miss is ⚠️ confirm in Sunfire,
+    // never a flat Not covered (Yahoska / Toujeo SoloStar, 2026-12-03).
+    if (insulin && !/^sunfire$/i.test(String(row.source || ''))) return '⚠️ confirm in Sunfire';
+    return (unsureNotCovered || insulin) ? (insulin ? '⚠️ confirm in Sunfire' : 'Confirm') : 'Not covered';
+  }
   if (row.verified && row.tier) {
-    return `${EXP.formatMedCell(row, null, { showQl: opts.showQl })}${mixed}${unknown}`.replace(/\s+/g, ' ').trim();
+    return `${EXP.formatMedCell(row, null, { showQl: opts.showQl, drugName: (result && result.drugName) || '' })}${mixed}${unknown}`.replace(/\s+/g, ' ').trim();
   }
   if (/form_not_found/.test(String(row.reason || ''))) return `${R.NOT_CONFIRMED_CELL} (form not found)`;
   if (/medicare_gov_blocked/.test(String(row.reason || ''))) return 'medicare.gov blocked, retry in a few min';

@@ -1391,6 +1391,17 @@
     if (/^\$/.test(s)) return s.replace(/\s+/g, "");
     return s.replace(/\s+/g, " ");
   }
+  const INSULIN_RE = /\b(?:insulin|toujeo|lantus|basaglar|tresiba|levemir|humalog|novolog|fiasp|apidra|admelog|semglee|rezvoglar|lyumjev|soliqua|xultophy|glargine|lispro|aspart|detemir|degludec|glulisine)\b/i;
+  const IRA_INSULIN_CAP = 35;
+  function isInsulinDrug(name) {
+    return INSULIN_RE.test(String(name || ""));
+  }
+  function capInsulinCost(cost) {
+    const m = String(cost || "").match(/\$\s*(\d+(?:\.\d+)?)/);
+    if (!m) return cost;
+    if (Number(m[1]) > IRA_INSULIN_CAP) return String(cost).replace(/\$\s*\d+(?:\.\d+)?/, "$" + IRA_INSULIN_CAP);
+    return cost;
+  }
   /**
    * ONE med-cell formatter for chat, Excel and PDF.
    * Covered: "T# $X" or "T# X%" (single spaces). Unpriced: "Not covered" or "Confirm".
@@ -1400,12 +1411,17 @@
   function formatMedCell(status, plan, opts) {
     if (!status || !status.verified) return "Confirm";
     if (status.strengthNote || status.tierScope === "drug_level") return "Confirm";
-    if (status.coverage === "not_covered") return "Not covered";
+    const insulin = isInsulinDrug((opts && opts.drugName) || status.drugName || status.query || "");
+    if (status.coverage === "not_covered") {
+      if (insulin && !/^sunfire$/i.test(String(status.source || ""))) return "⚠️ confirm in Sunfire";
+      return "Not covered";
+    }
     if (!status.tier) return "Confirm";
     const showQl = opts && opts.showQl === true;
-    const cost = formatMedCost(
+    let cost = formatMedCost(
       status.costShare || formatBenefitValue(plan && plan["tier" + status.tier], "tier" + status.tier)
     );
+    if (insulin) cost = capInsulinCost(cost);
     const flags = [
       status.pa ? "PA" : "",
       status.st ? "ST" : "",
@@ -1598,7 +1614,7 @@
       const outBlob = (net.outOfNetworkPlans || []).join(" ");
       if (blobHasPlanId(inBlob, plan)) return NETWORK_IN;
       if (blobHasPlanId(outBlob, plan)) {
-        const needsSecond = /unitedhealthcare|\buhc\b|solis|humana/i.test(String(net.carrier || ""));
+        const needsSecond = /unitedhealthcare|\buhc\b|solis|humana|doctors/i.test(String(net.carrier || ""));
         if (!needsSecond || net.bothSourcesMiss) return NETWORK_OUT;
       }
       if (net.locationOon && carrierMatchesPlan(net.carrier, plan)) return NETWORK_OUT;
@@ -1625,9 +1641,9 @@
         if (net.partialList === false || String(net.source || "").toLowerCase() === "findcare") return NETWORK_OUT;
         if (net.bothSourcesMiss) return NETWORK_OUT;
         if (isPartialDirectoryCarrier(net.carrier) || net.partialList) continue;
-        // UHC / Solis / Humana: ❌ only when medicare.gov was also checked
+        // UHC / Solis / Humana / Doctors: ❌ only when medicare.gov was also checked
         // (Mr. Paredes / Yahoska, 2026-12-03). A skipped second source stays Not confirmed.
-        if (/unitedhealthcare|\buhc\b|solis|humana/i.test(String(net.carrier || ""))) continue;
+        if (/unitedhealthcare|\buhc\b|solis|humana|doctors/i.test(String(net.carrier || ""))) continue;
         if (!missIsUnknown) return NETWORK_OUT;
       }
       // Everything else is not an Out: an In for a DIFFERENT plan of the same carrier, a
@@ -2712,7 +2728,7 @@
           if (shown && /^⏱|timed\s*out/i.test(String(shown))) return NETWORK_TIMED_OUT;
           if (!shown && drug.timedOut && !(s && (s.verified || s.reason || s.source || s.planId))) return NETWORK_TIMED_OUT;
           const showQl = payload.showQl === true;
-          const formatted = formatMedCell(s, plans[i], { showQl: showQl });
+          const formatted = formatMedCell(s, plans[i], { showQl: showQl, drugName: drug.name });
           const text = shown && !/Tier|·/.test(String(shown)) ? String(shown) : formatted;
           return showQl ? text : stripQuantityLimits(text);
         });
@@ -3989,6 +4005,8 @@
     parseFormularyLookupLine,
     normalizeDrugs,
     formatMedCell,
+    isInsulinDrug,
+    capInsulinCost,
     formatMedCost,
     formatDrugCell,
     stripQuantityLimits,

@@ -752,6 +752,8 @@ function cleanAskedDoctorName(s) {
     .replace(/\s*[⚠️?]+\s*/g, ' ')
     .replace(/\s*\((?:asked|requested):[^)]*\)\s*/ig, ' ')
     .replace(/\s*\((?:asked|requested):.*$/ig, ' ')
+    .replace(/\(\s*confirm which one\s*\)/ig, ' ')
+    .replace(/\(\s*\)/g, ' ')
     // Intake names carry the specialty in parentheses ("Michele Taubman (Vascular surgeon)",
     // "German Alberto Ojeda Correal (Physical Medicine & Rehabilitation)"). An unclosed wrap
     // ("… (Physical Medicine") is the same specialty, not a name difference (Carol Anier, 2026-11-25).
@@ -1134,6 +1136,27 @@ function medAddsIn(text) {
   }
   return out;
 }
+/** "Check Toujeo" / "re-check insulin glargine" — a drug to price, never a carrier or doctor. */
+function medChecksIn(text) {
+  const t = String(text || '').trim();
+  const m = t.match(/^(?:please\s+|pls\s+)?(?:check|re-?check|price|look\s*up)\s+(.+?)$/i);
+  if (!m) return [];
+  const rest = m[1].replace(/[.?!]+$/, '').trim();
+  if (!rest || /\b[HR]\d{4}-\d{3}/i.test(rest)) return [];
+  if (/\b(?:dr|dra|doctor|doctora)\b/i.test(rest)) return [];
+  if (/\b(?:all|every)\b[^.\n]{0,40}\bdoctors?\b/i.test(t)) return [];
+  if (R.isPlanOrCarrierName && R.isPlanOrCarrierName(rest)) return [];
+  if (R.carriersRequested && R.carriersRequested(t).length) return [];
+  const split = typeof R.splitMedList === 'function' ? R.splitMedList(rest) : rest.split(/\s+and\s+|,/i);
+  const out = [];
+  for (const item of split) {
+    const s = tidyMedReplacement(item);
+    if (!s || !looksLikeMedName(s)) continue;
+    if (R.INSTRUCTION_WORD_RE && R.INSTRUCTION_WORD_RE.test(s)) continue;
+    if (!out.some((x) => medHead(x) === medHead(s))) out.push(titleMed(s));
+  }
+  return out;
+}
 function replaceWithTargets(text) {
   const out = [];
   const re = new RegExp(String.raw`\b(?:replace|change|swap)\s+(?:(?:the|them|it|these|those)\s+)?${REPLACE_WITH_RE}\s+(.+?)(?=[.;\n]|$)`, 'gi');
@@ -1252,13 +1275,20 @@ function medSubstitutionsIn(text, knownMeds) {
 }
 
 const NAMECHECK_ROW_RE = /❓\s*'([^']+)'\s*[—–-]\s*did you mean\s+([^?\n]+)\?/gi;
+const DID_YOU_MEAN_MED_RE = /Did you mean\s+\*{0,2}([^?*\n]+?)\*{0,2}\s+for\s+["“]([^"”]+)["”]/gi;
 
 /** Yes / typed suggestion for a table ❓ 'xcopi tab 200' — did you mean cenobamate 200 mg [xcopri]? */
 function acceptedNameCheckMeds(userText, assistantText, knownMeds) {
-  const asked = [...String(assistantText || '').matchAll(NAMECHECK_ROW_RE)].map((m) => ({
-    from: m[1].trim(),
-    suggestion: m[2].trim(),
-  }));
+  const asked = [
+    ...[...String(assistantText || '').matchAll(NAMECHECK_ROW_RE)].map((m) => ({
+      from: m[1].trim(),
+      suggestion: m[2].trim(),
+    })),
+    ...[...String(assistantText || '').matchAll(DID_YOU_MEAN_MED_RE)].map((m) => ({
+      from: m[2].trim(),
+      suggestion: m[1].trim(),
+    })),
+  ];
   if (!asked.length) return [];
   const t = String(userText || '').trim();
   if (!t) return [];
@@ -1273,6 +1303,14 @@ function acceptedNameCheckMeds(userText, assistantText, knownMeds) {
     const generic = a.suggestion.replace(/\s*\[[^\]]*\]/g, '').trim();
     const low = t.toLowerCase();
     const named = (brand && low.includes(brand.toLowerCase())) || (generic && low.includes(generic.toLowerCase()));
+    // "Check Toujeo" after a SoloStar did-you-mean: re-price the original product, do not
+    // strip the device into a brand that misses the formulary (Yahoska / Mr. Paredes, 2026-12-03).
+    const checks = medChecksIn(t);
+    if (checks.length && checks.some((n) => {
+      const fromLow = String(a.from || '').toLowerCase();
+      const nLow = String(n || '').toLowerCase();
+      return fromLow === nLow || fromLow.startsWith(`${nLow} `) || medHead(a.from) === medHead(n);
+    })) continue;
     if (named || (yes && !doctorOrPlanQ)) {
       const to = /\b(?:mg|mcg|tab|cap)\b|\([^)]+\)/i.test(t) && !/^(?:yes|yep|yeah|correct|ok(?:ay)?|sure|right|exactly)\b/i.test(t)
         ? tidyMedReplacement(t.replace(/^(?:yes|yep|yeah|correct|ok(?:ay)?|sure)[,.]?\s*/i, ''))
@@ -1447,7 +1485,7 @@ module.exports = {
   // meds
   MED_REMOVE_RE, medRemovalsIn, workupMedSet, confirmedDosesIn, applyConfirmedDoses,
   medHead, medTypoAlias, medSubstitutionsIn, acceptedNameCheckMeds, applyMedSubstitutions,
-  medAddsIn, medBrandRelated, withInheritedStrength, looksLikeMedRemovalTarget, MED_BRAND_TO_GENERIC,
+  medAddsIn, medChecksIn, medBrandRelated, withInheritedStrength, looksLikeMedRemovalTarget, MED_BRAND_TO_GENERIC,
   // all three
   resolveWorkupSets, isFullClientList, withCurrentLists,
 };

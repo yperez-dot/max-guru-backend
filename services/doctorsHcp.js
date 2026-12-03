@@ -361,13 +361,16 @@ function formatDoctorsNetworkLine(result, zip) {
       : ' — listed on providersearch.doctorshcp.com';
     return `Doctors HealthCare: IN network (H4140)${how}.`;
   }
+  if (dr.bothSourcesMiss) {
+    return 'Doctors HealthCare: not in the 2027 directory PDF or medicare.gov — Not in network (not listed).';
+  }
   if (dr.source === 'pdf_miss') {
-    return `Doctors HealthCare: not listed in the 2027 ${(dr.pdfCounties || []).join(' / ')} directory PDF${dr.pdfAsOf ? ` (as of ${dr.pdfAsOf})` : ''} — checked, Not in network (not listed). The live search site was unreachable from the server, so the PDF answered. Do not call it "didn't finish".`;
+    return `Doctors HealthCare: not listed in the 2027 ${(dr.pdfCounties || []).join(' / ')} directory PDF${dr.pdfAsOf ? ` (as of ${dr.pdfAsOf})` : ''} — medicare.gov not checked, not confirmed (not Out). The live search site was unreachable from the server, so the PDF answered. Do not call it "didn't finish".`;
   }
   if (dr.error === 'missing_npi') {
     return 'Doctors HealthCare: lookup did not run (no NPI) — not a miss.';
   }
-  return 'Doctors HealthCare: not found in the 2027 directory (H4140) — Not in network (not listed). Confirm at providersearch.doctorshcp.com.';
+  return 'Doctors HealthCare: not found in the 2027 directory (H4140) — medicare.gov not checked, not confirmed (not Out). Confirm at providersearch.doctorshcp.com.';
 }
 
 module.exports = {

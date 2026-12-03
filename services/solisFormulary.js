@@ -159,6 +159,30 @@ function solisFormularyLookup(drugName, planId, year) {
     const hit = idx.drugs && idx.drugs[key];
     if (hit) return hitFromRow(hit, idx);
   }
+  // "Toujeo" / "Toujeo SoloStar": the book indexes device pens as their own keys.
+  // Brand-only must still hit SoloStar (not Max, unless she named Max).
+  const DEVICE_KEY_RE = /^(?:max\s+)?(?:solostar|solo\s*star|flexpen|kwikpen|flextouch|pen|cartridge)(?:\s+-.*)?$/i;
+  const query = String(drugName || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const brand = (query.split(/\s+/)[0] || '').replace(/[^a-z0-9]/g, '');
+  if (brand && brand.length >= 4 && idx.drugs) {
+    const prefixHits = Object.keys(idx.drugs).filter((k) => {
+      if (k === query || k.startsWith(`${query} `)) {
+        const rest = k.slice(query.length).replace(/^\s+/, '');
+        return !rest || DEVICE_KEY_RE.test(rest);
+      }
+      if (!k.startsWith(`${brand} `)) return false;
+      return DEVICE_KEY_RE.test(k.slice(brand.length).replace(/^\s+/, ''));
+    });
+    if (prefixHits.length) {
+      const wantMax = /\bmax\b/i.test(query);
+      const prefer = (wantMax
+        ? prefixHits.find((k) => /\bmax\b/.test(k))
+        : prefixHits.find((k) => /solostar|solo star/.test(k) && !/\bmax\b/.test(k)))
+        || prefixHits.find((k) => !/\bmax\b/.test(k))
+        || prefixHits[0];
+      if (prefer && idx.drugs[prefer]) return hitFromRow(idx.drugs[prefer], idx);
+    }
+  }
   return null;
 }
 

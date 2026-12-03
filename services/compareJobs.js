@@ -310,7 +310,10 @@ function parseCompareAsk(text) {
   const DE = require('./doctorEntries');
   const labeledEntries = plainEntries.length ? plainEntries : DE.hasDoctorMetadata(doctorsText) ? DE.readDoctorEntries(doctorsText) : [];
   const metaByName = new Map(labeledEntries.map((e) => [String(e.name).replace(/\s*\([^)]*\)\s*/g, ' ').trim().toLowerCase(), e]));
-  const doctorPieces = (labeledEntries.length ? labeledEntries.map((e) => e.name.replace(/\([^)]*,[^)]*\)/g, ' ').trim()) : splitList(doctorsText.replace(/\([^)]*,[^)]*\)/g, ' ')))
+  // Keep the original line (NPI inside "Thoracic Surgery, Pinecrest, NPI 1235136151") — splitList already
+  // protects parentheses and ", MD". Stripping comma-parens first dropped Mitrani / Dylewski NPIs
+  // (Yahoska / Mr. Paredes, 2026-12-03).
+  const doctorPieces = (labeledEntries.length ? labeledEntries.map((e) => e.name) : splitList(doctorsText))
     .flatMap((name) => {
       const parts = splitInnerDoctorTitles(name);
       return parts.length > 1 ? parts : [name];
@@ -320,12 +323,18 @@ function parseCompareAsk(text) {
     let name = raw.replace(/\(?\s*must[- ]?keep\s*\)?/i, '');
     // "Rundeep Singh Gadh NPI 1407095615 (PCP)" — pull the NPI out so the lookup uses it
     // instead of searching for a name with ten digits glued on (Yahoska, 2026-10-07).
+    // Also "… (Thoracic Surgery, Pinecrest, NPI 1235136151)" — NPI before stripping the note.
     let npi;
     const m = name.match(/\b(?:npi\s*#?\s*:?\s*)?(\d{10})\b/i);
     if (m) {
       npi = m[1];
       name = name.replace(m[0], ' ').replace(/\bnpi\b\s*#?\s*:?/i, ' ');
     }
+    const confirmWhich = /\bconfirm which one\b/i.test(name);
+    // Keep "(confirm which one)" on the name so NPI selection asks instead of auto-picking.
+    // Specialty / city notes with commas are not extra doctors; NPI is already copied.
+    name = name.replace(/\((?!\s*confirm which one)[^)]*,[^)]*\)/gi, ' ');
+    name = name.replace(/\(\s*\)/g, ' ');
     // "Yusleidi Gil MD (primary care)" -> "Yusleidi Gil (primary care)": a trailing credential is not part of the name.
     name = name.replace(/,?\s+(?:MD|M\.D\.?|DO|D\.O\.?|DPM|DDS|DMD|OD)\.?(?=\s*(?:\(|$))/i, '');
     // "Elias Feanny - Primary *", "Alan Chu - ENT", "Alan DelPar - UM": a one-word role / marker after a dash is not part of the name
@@ -337,8 +346,10 @@ function parseCompareAsk(text) {
     name = name.replace(/^[^(]+/, (head) => require('../artifacts/doctor-name.js').displayPersonName(head) + (/\s$/.test(head) ? ' ' : ''));
     const meta = metaByName.get(raw.replace(/\s*\([^)]*\)\s*/g, ' ').trim().toLowerCase()) || metaByName.get(name.replace(/\s*\([^)]*\)\s*/g, ' ').trim().toLowerCase());
     const details = {};
-    if (meta) for (const k of ['specialty', 'practice', 'address', 'city', 'zip', 'phone']) if (meta[k]) details[k] = meta[k];
-    return { name, ...(npi ? { npi } : {}), mustKeep, ...details };
+    if (meta) for (const k of ['specialty', 'practice', 'address', 'city', 'zip', 'phone', 'npi']) if (meta[k]) details[k] = meta[k];
+    if (!npi && details.npi) npi = details.npi;
+    delete details.npi;
+    return { name, ...(npi ? { npi } : {}), ...(confirmWhich ? { confirmWhich: true } : {}), mustKeep, ...details };
   }).filter((d) => (d.name || d.npi) && !/^(?:here|this|the|my|list)\b/i.test(d.name || '') && !CRED_ONLY_RE.test(d.name || '') && !/^(?:MD|DO|DDS|DMD|DPM|OD)\b\s*[-–—]/i.test(d.name || '') && !looksLikePlanOrCarrierDoctor(d.name || ''));
   const DNm0 = require('../artifacts/doctor-name.js');
   const sameParsedDoctor = (a, b) => DNm0.sameDoctorName(a, b)
