@@ -79,7 +79,9 @@ test('"all Dade Core plans" = every regular plan on the Miami-Dade grid, every c
   assert.match(out, /^\*\*Stephanie Sasha De La Guarda × Miami-Dade core plans\*\*/);
   assert.match(out, /✅ \*\*In network \(\d+\)\*\*/);
   assert.match(out, /H5420-001/);
-  assert.match(out, /❌ Not listed \(\d+\): .*Devoted .*Humana/);
+  // Humana guest miss without medicare.gov stays ❔ (Mr. Paredes). Devoted is a single-source directory.
+  assert.match(out, /❌ Not listed \(\d+\): .*Devoted/);
+  assert.match(out, /Humana/);
   // Not a 20-column grid, not SNPs, no narrowing questions.
   assert.doesNotMatch(out, /^\| Doctor/m);
   assert.doesNotMatch(out, /C-SNP qualifying|Medicaid or a Medicare Savings|H1609-094|H1609-073|H1609-043/);

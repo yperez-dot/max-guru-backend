@@ -13,7 +13,11 @@ const B = 'UHC MedicareMax Complete Care FL-30 (HMO C-SNP) (H5420-014)';
 const C = 'Aetna Medicare QMB Only Select HMO (H1609-043)';
 
 const doc = (req, name, npi, ins, outs = [], extra = {}) => ({
-  requestedName: req, doctorName: name, npi, status: 'done', carriersIn: [], inNetworkPlans: ins, outOfNetworkPlans: outs, pending: [], ...extra,
+  requestedName: req, doctorName: name, npi, status: 'done', carriersIn: [], inNetworkPlans: ins, outOfNetworkPlans: outs, pending: [],
+  networks: outs.length ? [{
+    carrier: 'UnitedHealthcare', inNetwork: false, status: 'checked', bothSourcesMiss: true, outOfNetworkPlans: outs,
+  }] : [],
+  ...extra,
 });
 
 // The client from the bug report (Miami-Dade, 7 doctors, 3 meds priced on one plan only).
@@ -75,12 +79,12 @@ describe('the bug-report client (fallback reply)', () => {
     assert.doesNotMatch(text, /Medication lookup failed/);
   });
 
-  it('rule 9: unknown cells carry words, never a bare ❔; legends use identical wording', () => {
+  it('rule 9: unknown cells carry words, never a bare ❔; one compact legend on the first table', () => {
     assert.doesNotMatch(text, /❔ \|/);
     assert.match(text, /\| John Mortyko \| ❔ not confirmed \|/);
-    const legends = text.split('\n').filter((l) => l.includes('❔ unchecked = never checked'));
-    assert.equal(legends.length, 2, 'doctor + drug legend');
-    for (const l of legends) assert.ok(l.includes(R.UNKNOWN_LEGEND));
+    const compact = text.split('\n').filter((l) => l.includes('✅ In · ❌ Not listed'));
+    assert.equal(compact.length, 1, 'one compact doctor legend');
+    assert.doesNotMatch(text, /unchecked = never checked/);
   });
 
   it('rule 10: doctors as matched (full name + NPI); last-name-only asks flagged and confirmed', () => {

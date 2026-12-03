@@ -162,6 +162,13 @@ function similarity(a, b) {
 
 // A fuzzy match below this is a guess, not a correction: ask instead of pricing.
 const MIN_SIMILARITY = 0.75;
+
+// Agent-typed misspellings that must stay on the med list as a "did you mean", never dropped
+// and never silently swapped (Yahoska, 2026-12-03: Diatalezen → diltiazem, Troujeo → Toujeo).
+const AGENT_MED_SPELLINGS = {
+  diatalezen: 'diltiazem',
+  troujeo: 'toujeo',
+};
 // Two different ingredients this close in RxNorm's score are a real tie: ask.
 const TIE_RATIO = 0.9;
 
@@ -217,6 +224,11 @@ async function resolveDrugName(raw, fetchImpl = fetch) {
     return { status: 'ignored', input, query: input, name: input, reason: 'blank' };
   }
   if (nameCache.has(base)) return { ...nameCache.get(base), input, query: swapName(input, base, nameCache.get(base)) };
+
+  const localSpelling = AGENT_MED_SPELLINGS[base.toLowerCase()];
+  if (localSpelling) {
+    return remember(base, input, { status: 'ambiguous', name: base, suggestion: localSpelling, alternatives: [], reason: 'spelling' });
+  }
 
   const comboQuery = comboIngs.length >= 2 ? comboIngs.join(' / ') : '';
   const exact = await getJson(`${RXNORM_BASE}/rxcui.json?name=${encodeURIComponent(comboQuery || base)}&search=1`, fetchImpl);

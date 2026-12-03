@@ -15,6 +15,12 @@ const STATE_ONLY_RE = /^(?:FL|Fla|Florida)\.?$/i;
 const PHONE_RE = /^(?:phone|tel|ph|fax)?\s*:?\s*\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?:\s*(?:\/|or|,)\s*\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4})*$/i;
 const PRACTICE_RE = /\b(?:associates?|dentistry|dental|dentists?|clinics?|group|center|centre|medical|practice|partners|institute|hospital|physicians|surgeons|orthodontists?|orthopa?edics|consultants|vision|eye\s+care|health(?:care)?|baptist|pharmacy|llc|inc|pllc|p\.?a\.?$|primary$|dermatology$|cardiology$|neurology$|podiatry$|pediatrics$|bldg|building|office|offices|specialists)\b/i;
 const TITLED_RE = /^\s*(?:dr|dra|drs|dras|doctor|doctora)\b\.?\s*/i;
+// Inner split is Dr./Dra./Doc. with a period (or "Dr Name"), never the word "Doctor" inside
+// a parenthetical ("Coral Eyes (… no Doctor Named)").
+const INNER_TITLE_SPLIT_RE = /(?<=\S)\s+(?=(?:drs?|dras?|doc)\.\s*[A-Za-z]|(?:drs?|dras?)\s+[A-ZÀ-Ý])/i;
+function splitInnerDoctorTitles(seg) {
+  return String(seg || '').split(INNER_TITLE_SPLIT_RE).map((s) => s.trim()).filter(Boolean);
+}
 // Words that make a segment a person ("Paula Montana de la Cadena (Cardiology)"): 2–6 name words, optional note in ( ).
 const PERSONISH_RE = /^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ.'’-]*(?:\s+[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ.'’-]*){1,5}(?:\s*\([^)]*\))?$/;
 
@@ -91,7 +97,11 @@ function readDoctorEntries(text) {
     return e;
   };
   for (const line of lines) {
-    const segs = splitTopLevel(line, [',', ';']);
+    const segs = splitTopLevel(line, [',', ';']).flatMap((seg) => {
+      if (!TITLED_RE.test(seg)) return [seg];
+      const parts = splitInnerDoctorTitles(seg);
+      return parts.length ? parts : [seg];
+    });
     let cur = null;
     let prevStreet = false; // the piece before was a street with no ZIP yet: a bare city ("…, Coral Gables, FL") follows
     segs.forEach((seg, i) => {
@@ -120,4 +130,4 @@ function hasDoctorMetadata(text) {
   return splitTopLevel(String(text || '').replace(/\n/g, ','), [',', ';']).some((s) => !TITLED_RE.test(s) && (looksStreet(s) || looksCityZip(s) || looksPhone(s)));
 }
 
-module.exports = { readDoctorEntries, isDoctorMetadata, hasDoctorMetadata, looksStreet, looksCityZip, looksPhone, looksPractice, splitTopLevel };
+module.exports = { readDoctorEntries, isDoctorMetadata, hasDoctorMetadata, looksStreet, looksCityZip, looksPhone, looksPractice, splitTopLevel, splitInnerDoctorTitles, INNER_TITLE_SPLIT_RE };

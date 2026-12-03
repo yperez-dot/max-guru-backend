@@ -153,27 +153,29 @@ describe('3. Named-set / exclusive replaces saved plans; Wants alternatives clea
   });
 });
 
-describe('4. One export card; QL chip only on the newest card', () => {
+describe('4. One export card; no Excel/PDF prompt (buttons already exist)', () => {
   it('older tables keep a small Export link; the recheck path does not push a duplicate card', () => {
     assert.match(HTML, /offer-export-link/);
-    assert.match(HTML, /Want this comparison as Excel or PDF\?/);
+    assert.doesNotMatch(HTML, /Want this comparison as Excel or PDF\?/);
     assert.doesNotMatch(HTML, /if \(lastTable && \(lastTable\.plans \|\| \[\]\)\.length\) more\.push\(tableOffer\(lastTable\)\)/);
-    assert.match(HTML, /data-testid="show-quantity-limits"/);
+    assert.doesNotMatch(HTML, /data-testid="show-quantity-limits"/);
     assert.doesNotMatch(HTML, /data-testid="ql-offer"/);
   });
 });
 
-describe('5. Compact legend after the first table of a session', () => {
-  it('first table keeps the full legend; a later table uses the one-line key', () => {
+describe('5. Compact legend on the first table only', () => {
+  it('first table uses the one-line key; a later table has no legend', () => {
     const d = doc('Ana Ruiz', { inNetworkPlans: ['UHC MedicareMax MA FL-0028 (H5420-001)', 'Doctors DrMax-Dade (H4140-022)'] });
     const ask = 'ZIP 33177. Compare H5420-001 and H4140-022.';
     const first = N.renderedAnswer([d], ask, {});
-    assert.match(first, /unchecked = never checked/);
+    assert.match(first, /✅ In · ❌ Not listed · ❔ unchecked\/not confirmed \(not Out\) · T = tier/);
+    assert.doesNotMatch(first, /unchecked = never checked/);
     const later = N.renderedAnswer([d], ask, {
       messages: [{ role: 'assistant', content: first }],
     });
-    assert.match(later, /✅ In · ❌ Not listed · ❔ unchecked\/not confirmed \(not Out\) · T = tier/);
-    assert.doesNotMatch(later.split('\n').filter((l) => /✅ In/.test(l)).join('\n'), /unchecked = never checked/);
+    const laterLegend = later.split('\n').filter((l) => /✅ In/.test(l)).join('\n');
+    assert.doesNotMatch(laterLegend, /✅ In · ❌ Not listed/);
+    assert.doesNotMatch(laterLegend, /unchecked = never checked/);
   });
 });
 

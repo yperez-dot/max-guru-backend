@@ -64,8 +64,8 @@ const LEGEND = `✅ In · ${NOT_LISTED_CELL} = checked in the carrier's director
 const COMPACT_LEGEND = '✅ In · ❌ Not listed · ❔ unchecked/not confirmed (not Out) · T = tier';
 const IN_STAR_LEGEND = '✅ In* = in the carrier network; confirm this specific plan in the carrier directory';
 // Yahoska (2026-10-26): quantity limits stay off the cell and the legend until she asks.
-const MEDS_LEGEND = `T = tier (covered) · PA = prior auth · ST = step therapy · ❌ not covered · ⚠️ confirm = read not covered, check the exact product in Sunfire · ${UNKNOWN_LEGEND}`;
-const MEDS_LEGEND_WITH_QL = `T = tier (covered) · PA = prior auth · ST = step therapy · QL = quantity limit · ❌ not covered · ⚠️ confirm = read not covered, check the exact product in Sunfire · ${UNKNOWN_LEGEND}`;
+const MEDS_LEGEND = 'T = tier (covered) · PA = prior auth · ST = step therapy · ❌ not covered · ⚠️ confirm = read not covered, check the exact product in Sunfire';
+const MEDS_LEGEND_WITH_QL = 'T = tier (covered) · PA = prior auth · ST = step therapy · QL = quantity limit · ❌ not covered · ⚠️ confirm = read not covered, check the exact product in Sunfire';
 const QL_OFFER = 'Show quantity limits?';
 const SHOW_QL_LINE = 'Show quantity limits.';
 

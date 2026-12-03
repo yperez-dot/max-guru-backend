@@ -10,7 +10,12 @@ const { queryDoctorsHcp } = require('./doctorsHcp');
 const ASK = 'Compare UHC Preferred H1045-001, Doctors DrMax-Dade H4140-022, Solis Wellness H0982-016, Devoted CORE H1290-001 for these doctors';
 const doc = (name, carriersIn, extra = {}) => ({
   doctorName: name, requestedName: name, npi: '1043665177', status: 'done', pending: [], failed: [],
-  inNetworkPlans: [], outOfNetworkPlans: ['UHC Preferred MA FL-0001 HMO (H1045-001)'], carriersIn, ...extra,
+  inNetworkPlans: [], outOfNetworkPlans: ['UHC Preferred MA FL-0001 HMO (H1045-001)'], carriersIn,
+  networks: [{
+    carrier: 'UnitedHealthcare', inNetwork: false, status: 'checked',
+    outOfNetworkPlans: ['H1045-001'], bothSourcesMiss: true,
+  }],
+  ...extra,
 });
 const rowOf = (text, name) => text.split('\n').find((l) => l.startsWith(`| ${name}`)).split('|').map((c) => c.trim()).slice(1, -1);
 
@@ -144,8 +149,13 @@ describe('Doctors API reply that is not a list', () => {
 });
 
 describe('named Solis plan (2027 county directory index)', () => {
-  const solisNet = (inNetwork, status = 'checked', matches = []) => ({ networks: [{ carrier: 'Solis Health Plans', inNetwork, status, directoryMatches: matches }] });
-  it('listed → ✅ In with the PDF page in the flag; checked and not listed → ❌ Not in network (not listed)', () => {
+  const solisNet = (inNetwork, status = 'checked', matches = []) => ({
+    networks: [{
+      carrier: 'Solis Health Plans', inNetwork, status, directoryMatches: matches,
+      bothSourcesMiss: !inNetwork && status === 'checked',
+    }],
+  });
+  it('listed → ✅ In with the PDF page in the flag; checked miss + medicare.gov miss → ❌ Not in network (not listed)', () => {
     const t = n.batchSummaryForModel([
       doc('Eduardo Krajewski', ['Doctors HealthCare Plans', 'Solis Health Plans'], solisNet(true, 'checked', [{ name: 'KRAJEWSKI, EDUARDO MD', pages: [93], county: 'miamiDade' }])),
       doc('Dileep Yavagal', [], solisNet(false)),

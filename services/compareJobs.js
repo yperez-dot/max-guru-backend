@@ -39,6 +39,20 @@ const PLAN_ID_RE = /\b([HR]\d{4}-\d{3}[A-Z]?)\b/gi;
 
 const LEGAL_SUFFIX_RE = /,\s*(?:inc|llc|l\.l\.c|pllc|pa|p\.a\.|md|m\.d\.|od|d\.o\.|pc|p\.c\.|llp|ltd)\b\.?/i;
 
+/** "GarciaDr. Julio Pita" — a title glued to the previous surname is two names, not a sentence end. */
+function splitGluedDoctorTitles(t) {
+  return String(t || '').replace(/([A-Za-zÀ-ÿ])(?=(?:dr|dra|drs|dras|doc|doctor|doctora)\b)/gi, '$1 ');
+}
+
+/** "Dr. Sergio Garcia Dr. Julio Pita" on one comma field is two people. Never split on the word "Doctor". */
+function splitInnerDoctorTitles(seg) {
+  return require('./doctorEntries').splitInnerDoctorTitles(seg);
+}
+
+function looksLikePlanOrCarrierDoctor(name) {
+  try { return require('./comparisonRules').isPlanOrCarrierName(name); } catch (_) { return /\b[HR]\d{4}-\d{3}/i.test(String(name || '')); }
+}
+
 function protectParentheticalListDelimiters(text) {
   // Specialties in parentheses may contain "&", "and", commas, or slashes
   // ("Physical Medicine & Rehabilitation"). Those are not a second doctor
@@ -116,9 +130,11 @@ function unlabeledDoctors(t, zip) {
 function unlabeledDoctorList(t, zip) {
   const none = { names: [], unsure: [] };
   if (!zip) return none;
+  t = splitGluedDoctorTitles(t);
   const at = t.indexOf(zip);
   if (at < 0) return none;
   let rest = t.slice(at + zip.length).replace(/^[\s.,;:\-–—]+/, '');
+  // Do not cut at "GarciaDr. Julio" (now "Garcia Dr. Julio") or "Dr. Lopez. Meds".
   rest = rest.split(/(?<!\b(?:[A-Za-z]|[Dd][Rr][Aa]?[Ss]?|[Dd]oc))\.\s+(?=[A-Za-z])|\n\s*\n/)[0];
   // The doctor list ends where the meds / plan list starts: "…, Pavel Gazdovich, meds: atorvastatin, …". Without this cut
   // the six meds after the five doctors outvoted them and the whole plain list was thrown away, leaving only the one
@@ -131,7 +147,8 @@ function unlabeledDoctorList(t, zip) {
   const DE = require('./doctorEntries');
   // "Kaitlin Ross (Primary Care), Baptist Primary, SW 96th St Ste 200, Miami 33196": one doctor and her metadata.
   const entries = DE.hasDoctorMetadata(rest) ? DE.readDoctorEntries(rest) : null;
-  const items = entries ? entries.map((e) => ({ titled: TITLE_AT_RE.test(e.raw || ''), text: e.name, entry: e })) : rest.split(/\n|,|;|\band\b(?=\s+(?:[A-Z]|(?:drs?|dras?|doc|doctora?)\b))/i)
+  const INNER = DE.INNER_TITLE_SPLIT_RE;
+  const items = entries ? entries.map((e) => ({ titled: TITLE_AT_RE.test(e.raw || ''), text: e.name, entry: e })) : rest.split(new RegExp(String.raw`\n|,|;|\band\b(?=\s+(?:[A-Z]|(?:drs?|dras?)\b))|` + INNER.source, INNER.flags))
     .map((x) => x.replace(/^[\s\-•*\d.)]+/, '').replace(/[\s.]+$/, '').trim()).filter(Boolean)
     .map((x) => ({ titled: TITLE_AT_RE.test(x), text: x.replace(TITLE_AT_RE, '').trim() }));
   const words = (x) => x.split(/\s+/);
@@ -147,13 +164,14 @@ function unlabeledDoctorList(t, zip) {
   // A titled surname-only name ("Dr. Voss") is a doctor — keep it. The lookup asks for a full name
   // if it cannot resolve; never drop a titled name because it is one word.
   const titledName = (it) => it.titled && titledDoctorNames('Dr. ' + it.text, { minWords: 1 }).length > 0;
-  const good = items.filter((it) => titledName(it) || (!it.titled && capitalized(it.text)));
+  const good = items.filter((it) => !looksLikePlanOrCarrierDoctor(it.text) && (titledName(it) || (!it.titled && capitalized(it.text))));
   if (!entries && (!good.length || good.length * 2 < items.length)) return none;
   const DN = require('../artifacts/doctor-name.js');
   const unsure = items.filter((it) => !good.includes(it) && !it.titled && words(it.text).length >= 2 && words(it.text).length <= 3 && alpha(it.text) && notWords(it.text)
     && !words(it.text).some((w) => MED_WORD_RE.test(w) || DN.SPECIALTY_HINT_RE.test(w))).map((it) => it.text);
   // A metadata line names its doctor first: the address is the strong signal, so the case of the name does not matter.
-  const good2 = entries ? items : good;
+  const good2 = (entries ? items : good).filter((it) => !looksLikePlanOrCarrierDoctor(it.text)
+    && !looksLikePlanOrCarrierDoctor((it.entry && it.entry.name) || ''));
   if (entries && !good2.length) return none;
   const nameOf = (it) => (it.titled ? titledDoctorNames('Dr. ' + it.text)[0] || it.text : entries ? it.text.replace(/^[^(]+/, (h) => DN.displayPersonName(h.trim()) + (/\s$/.test(h) ? ' ' : '')) : DN.displayPersonName(it.text));
   return { names: good2.map(nameOf), unsure: entries ? [] : unsure, entries: entries ? good2.map((it) => ({ ...it.entry, name: nameOf(it) })) : [] };
@@ -184,6 +202,7 @@ const TITLE_WORD_RE = /^(?:dr|dra|drs|dras|doc|doctor|doctora)$/i;
 function titledDoctorNames(t, { minWords = 2 } = {}) {
   const DN = require('../artifacts/doctor-name.js');
   const out = [];
+  t = splitGluedDoctorTitles(t);
   // The run stops before the next title, so "Dra.María López y Dr. Jorge G. Ruiz" is two names.
   const re = /(?:^|[^A-Za-zÀ-ÿ])(?:dr|dra|drs|dras|doc|doctor|doctora)\b\.?[ \t]*([A-Za-zÀ-ÿ](?:(?![^A-Za-zÀ-ÿ](?:dr|dra|drs|dras|doc|doctor|doctora)\b)[^,;:()\n])*)/gi;
   for (const m of String(t || '').matchAll(re)) {
@@ -225,7 +244,7 @@ function unlabeledMeds(t, zip, doctors) {
 
 /** "Maria & Gaspar Padron, ZIP 33332 … Doctors: … Meds: … Compare H… " → fields. */
 function parseCompareAsk(text) {
-  let t = normalizePlanIds(require('./comparisonRules').normalizeMedListLabels(String(text || '').replace(/\r/g, '')));
+  let t = normalizePlanIds(require('./comparisonRules').normalizeMedListLabels(splitGluedDoctorTitles(String(text || '').replace(/\r/g, ''))));
   const P = require('./pdfIntake');
   if (P.isMedicareProClientPrint(t)) {
     const cleaned = P.intakeRequestText(P.parseIntakeText(t));
@@ -291,7 +310,11 @@ function parseCompareAsk(text) {
   const DE = require('./doctorEntries');
   const labeledEntries = plainEntries.length ? plainEntries : DE.hasDoctorMetadata(doctorsText) ? DE.readDoctorEntries(doctorsText) : [];
   const metaByName = new Map(labeledEntries.map((e) => [String(e.name).replace(/\s*\([^)]*\)\s*/g, ' ').trim().toLowerCase(), e]));
-  const doctorPieces = labeledEntries.length ? labeledEntries.map((e) => e.name.replace(/\([^)]*,[^)]*\)/g, ' ').trim()) : splitList(doctorsText.replace(/\([^)]*,[^)]*\)/g, ' '));
+  const doctorPieces = (labeledEntries.length ? labeledEntries.map((e) => e.name.replace(/\([^)]*,[^)]*\)/g, ' ').trim()) : splitList(doctorsText.replace(/\([^)]*,[^)]*\)/g, ' ')))
+    .flatMap((name) => {
+      const parts = splitInnerDoctorTitles(name);
+      return parts.length > 1 ? parts : [name];
+    });
   const allDoctors = doctorPieces.filter((x) => !CRED_ONLY_RE.test(x.trim())).map((raw) => {
     const mustKeep = /must[- ]?keep/i.test(raw);
     let name = raw.replace(/\(?\s*must[- ]?keep\s*\)?/i, '');
@@ -316,7 +339,16 @@ function parseCompareAsk(text) {
     const details = {};
     if (meta) for (const k of ['specialty', 'practice', 'address', 'city', 'zip', 'phone']) if (meta[k]) details[k] = meta[k];
     return { name, ...(npi ? { npi } : {}), mustKeep, ...details };
-  }).filter((d) => (d.name || d.npi) && !/^(?:here|this|the|my|list)\b/i.test(d.name || '') && !CRED_ONLY_RE.test(d.name || '') && !/^(?:MD|DO|DDS|DMD|DPM|OD)\b\s*[-–—]/i.test(d.name || ''));
+  }).filter((d) => (d.name || d.npi) && !/^(?:here|this|the|my|list)\b/i.test(d.name || '') && !CRED_ONLY_RE.test(d.name || '') && !/^(?:MD|DO|DDS|DMD|DPM|OD)\b\s*[-–—]/i.test(d.name || '') && !looksLikePlanOrCarrierDoctor(d.name || ''));
+  const DNm0 = require('../artifacts/doctor-name.js');
+  const sameParsedDoctor = (a, b) => DNm0.sameDoctorName(a, b)
+    || DNm0.plainWords(a).join(' ') === DNm0.plainWords(b).join(' ');
+  for (const raw of doctorMentions(t)) {
+    if (looksLikePlanOrCarrierDoctor(raw)) continue;
+    if (allDoctors.some((d) => sameParsedDoctor(d.name, raw))) continue;
+    // A first+last name (even misspelled) is readable: it belongs on the card, not in "couldn't read".
+    if (DNm0.plainWords(raw).length >= 2) allDoctors.push({ name: DNm0.displayPersonName(raw), mustKeep: false });
+  }
   const doctors = allDoctors.slice(0, MAX_DOCTORS);
   const overLimitDoctors = allDoctors.slice(MAX_DOCTORS).map((d) => d.name);
   // "acyclovir tablets & ointment" is two products, two rows.
@@ -350,8 +382,13 @@ function parseCompareAsk(text) {
   // Every "Dr. …" she typed must come out as a doctor: the ones the parser could not read are listed, never dropped
   // silently (Martha Muraglia, 2026-10-20: 8 typed, 2 kept).
   const DNm = require('../artifacts/doctor-name.js');
-  const unreadDoctors = doctorMentions(t).filter((raw) => !doctors.some((d) => DNm.sameDoctorName(d.name, raw)
-    || DNm.plainWords(d.name).join(' ') === DNm.plainWords(raw).join(' ')));
+  // Unreadable = a titled mention that is not a first+last name and never landed on the card.
+  // Misspellings ("Raul Mitriani") are readable names and must not appear here.
+  const unreadDoctors = doctorMentions(t).filter((raw) => {
+    if (looksLikePlanOrCarrierDoctor(raw)) return false;
+    if (doctors.some((d) => sameParsedDoctor(d.name, raw))) return false;
+    return DNm.plainWords(raw).length < 2;
+  });
   return {
     clientName,
     zip,
@@ -362,11 +399,19 @@ function parseCompareAsk(text) {
     unreadDoctors,
     // Past MAX_DOCTORS: listed back to her ("I can check 30 at a time — these weren't run: …"), never dropped silently.
     overLimitDoctors,
-    // How many doctors the request named: every titled name plus the plain-list / labeled ones.
-    doctorCount: Math.max(allDoctors.length + unreadDoctors.length, doctorMentions(t).length),
+    // Same people the card shows (plus over-limit names listed back, plus truly unreadable fragments).
+    doctorCount: doctors.length + overLimitDoctors.length + unreadDoctors.length,
     plans: plans.slice(0, MAX_PLANS),
     // "current plan UHC H5420-001": her current plan, the first column (or left out of the other type's table).
-    currentPlans: currentPlanIdsIn(t).filter((id) => id !== terminatingPlan && plans.some((x) => x.slice(0, 9) === id.slice(0, 9))),
+    // A marketing name + contract-PBP in the intake lead (before any Dr.) is the current plan too
+    // (Mr. Paredes: "UHC MedicareMax FL-0028 H5420-001, Dr. Sergio Garcia…" — never a doctor row).
+    currentPlans: (() => {
+      const typed = currentPlanIdsIn(t);
+      const lead = t.split(/\b(?:Drs?|Dras?|Doc)\.?\s+[A-Za-z]/i)[0] || '';
+      const leadIds = [...lead.matchAll(PLAN_ID_RE)].map((m) => m[1].toUpperCase());
+      const ids = typed.length ? typed : leadIds;
+      return ids.filter((id) => id !== terminatingPlan && plans.some((x) => x.slice(0, 9) === id.slice(0, 9)));
+    })(),
     planType: typeAsk ? typeAsk.type : '',
     planTop: typeAsk ? typeAsk.top : 0,
     terminatingPlan,
@@ -937,6 +982,7 @@ function getJob(id, owner) {
 module.exports = {
   parseCompareAsk,
   splitList,
+  splitGluedDoctorTitles,
   doctorMentions,
   titledDoctorNames,
   normalizePlanIds,

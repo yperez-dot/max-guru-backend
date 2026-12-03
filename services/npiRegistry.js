@@ -789,9 +789,24 @@ function selectNpiRecords(records, doctorName, zip, { specialty, max = 4 } = {})
     middleName: parsed.middleName,
     specialty: asked,
   });
+  const firstOk = parsed.firstName
+    ? ranked.filter((r) => firstNameAgrees(r, parsed.firstName))
+    : ranked;
   if (!asked) {
-    const same = sameNameCandidates(ranked, doctorName, zip);
+    const same = sameNameCandidates(firstOk.length ? firstOk : ranked, doctorName, zip);
     if (same.length >= 2) return { pick: [], ask: same };
+    // A different first name is a different person — never silently swap
+    // (Alessandro Vila ↛ Raul Ivan Vila, pathologist; Yahoska, 2026-12-03).
+    if (parsed.firstName && !firstOk.length) {
+      const ask = ranked.slice(0, max).map((r) => candidateFromRecord(r, { sameName: false }));
+      return { pick: [], ask };
+    }
+    if (firstOk.length === 1) return { pick: firstOk, ask: [] };
+    if (firstOk.length >= 2) {
+      const sameFirst = sameNameCandidates(firstOk, doctorName, zip);
+      if (sameFirst.length >= 2) return { pick: [], ask: sameFirst };
+      return { pick: firstOk, ask: [] };
+    }
     return { pick: ranked, ask: [] };
   }
   const specHits = ranked.filter((r) => specialtyAgrees(asked, r) === true);

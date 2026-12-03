@@ -573,18 +573,26 @@
   function recoveredDoctorsNote(workup) {
     const w = workup || {};
     const names = (Array.isArray(w.recoveredDoctors) ? w.recoveredDoctors : []).filter(Boolean);
-    const unread = (Array.isArray(w.unreadDoctors) ? w.unreadDoctors : []).filter(Boolean);
+    const card = (Array.isArray(w.doctors) ? w.doctors : []).map((d) => String((d && d.name) || "").trim()).filter(Boolean);
+    const onCard = (x) => {
+      const k = String(x || "").toLowerCase().replace(/\bdr\.?\s+/g, "").trim();
+      if (!k) return true;
+      return card.some((n) => {
+        const c = n.toLowerCase().replace(/\bdr\.?\s+/g, "").trim();
+        return c === k || (k.length >= 5 && (c.includes(k) || k.includes(c)));
+      });
+    };
+    // Counts come from the same list the card shows. A first+last name already on the card is not "unreadable".
+    const unread = (Array.isArray(w.unreadDoctors) ? w.unreadDoctors : []).filter((x) => x && !onCard(x));
     const unsure = (Array.isArray(w.unsureDoctors) ? w.unsureDoctors : []).filter(Boolean);
     if (!names.length && !unread.length && !unsure.length) return "";
-    const n = (w.doctors || []).length || names.length;
+    const n = card.length || names.length;
     const lines = [];
     if (names.length) {
       lines.push("Added back " + names.join(", ") + " from the original request (the saved list had dropped " + (names.length === 1 ? "this doctor" : "them") + "). Checking all " + n + " doctors now.");
     }
-    // The original request's doctor count must match what came back (Martha Muraglia, 2026-10-20: 8 typed, 2 kept).
-    const expected = Number(w.expectedDoctorCount) || 0;
-    if (unread.length || (expected && expected > n)) {
-      lines.push("⚠️ The original request named " + (expected || n + unread.length) + " doctors and I could read " + n + "." + (unread.length ? " Couldn't read: " + unread.map((x) => '"' + x + '"').join(", ") + " — type each as first and last name." : ""));
+    if (unread.length) {
+      lines.push("⚠️ The original request named " + (n + unread.length) + " doctors and I could read " + n + ". Couldn't read: " + unread.map((x) => '"' + x + '"').join(", ") + " — type each as first and last name.");
     }
     unsure.forEach((x) => lines.push('Is "' + x + '" a doctor? (yes / no)'));
     return lines.join("\n");
@@ -659,6 +667,71 @@
     return { questions: questions, notes: notes };
   }
 
+  /**
+   * One short bubble per distinct note / question (Yahoska / Mr. Paredes, 2026-12-03).
+   * Spelling "Did you mean" lines stay one question bubble; "No exact match" stays one.
+   */
+  function compareFollowUpItems(result, opts) {
+    const { questions, notes } = compareFollowUpLines(result, opts);
+    const items = [];
+    const spelling = questions.filter((q) => /Did you mean/i.test(q));
+    const restQ = questions.filter((q) => !/Did you mean/i.test(q));
+    if (spelling.length) items.push({ type: "question", text: spelling.join("\n") });
+    for (const q of restQ) items.push({ type: "question", text: q });
+    for (const n of notes) {
+      if (/Want this comparison as Excel or PDF/i.test(n) || /Show quantity limits\?/i.test(n)) continue;
+      if (/Continuing from structured facts only/i.test(n)) continue;
+      if (/^The original request named\b/i.test(n)) continue;
+      items.push({ type: "note", text: n });
+    }
+    return items;
+  }
+
+  function splitFollowUpItems(text) {
+    const t = String(text || "").trim();
+    if (!t) return [];
+    const chunks = [];
+    let buf = [];
+    const flush = () => { if (buf.length) { chunks.push(buf.join("\n")); buf = []; } };
+    t.split("\n").forEach((ln) => {
+      const s = ln.trim();
+      if (!s) { flush(); return; }
+      if (/Want this comparison as Excel or PDF/i.test(s) || /Show quantity limits\?/i.test(s) || /Continuing from structured facts only/i.test(s)) return;
+      if (/^The original request named\b/i.test(s)) return;
+      if (/^No exact match for:/i.test(s) || /^Did you mean/i.test(s) || /^Confirm the doctor match/i.test(s)) {
+        flush();
+        buf.push(s);
+        return;
+      }
+      if (buf.length && (/^•/.test(s) || /^Reply /i.test(s))) { buf.push(s); return; }
+      flush();
+      chunks.push(s);
+    });
+    flush();
+    const seen = {};
+    return chunks.filter((c) => {
+      const k = c.toLowerCase().slice(0, 80);
+      if (seen[k]) return false;
+      seen[k] = true;
+      return true;
+    }).map((c) => ({
+      type: (/\?\s*$/.test(c) || /^No exact match/i.test(c) || /^Did you mean/i.test(c) || /^Confirm the doctor match/i.test(c) || /want me to\??\s*$/i.test(c)) ? "question" : "note",
+      text: c,
+    }));
+  }
+
+  function followUpChatMessages(fu, time) {
+    const mk = (text) => ({ role: "assistant", content: text, time: time, followUpOf: true });
+    if (!fu) return [];
+    if (typeof fu === "object" && Array.isArray(fu.items) && fu.items.length) {
+      return fu.items.map((it) => mk(it.text || it));
+    }
+    const raw = typeof fu === "string" ? fu : (fu && fu.text);
+    if (!raw || !String(raw).trim()) return [];
+    const items = splitFollowUpItems(raw);
+    return items.length ? items.map((it) => mk(it.text)) : [mk(String(raw).trim())];
+  }
+
   /** The card's "Plans:" line: the grid's columns once it ran, else what she typed. */
   function comparePlansLine(result, typedPlans) {
     const r = result && typeof result === "object" ? result : {};
@@ -714,11 +787,13 @@
     if (isFullClientList(t)) return true;
     const zip = /\b3[0-4]\d{3}\b/.test(t);
     const named = /^\s*[A-Z][a-z]+(?:\s+(?:and|&)\s+[A-Z][a-z]+)?\s+[A-Z][A-Za-z'-]+/.test(t);
+    // "Mr. Paredes, 33126, …" — a dotted title is the lead, not a missing first name.
+    const titledLead = /^\s*(?:(?:mr|mrs|ms|miss)\.?\s+)+(?:and\s+(?:(?:mr|mrs|ms)\.?\s+)?)?[A-Z][A-Za-z'-]+/i.test(t);
     const docs = (t.match(/\b(?:dr|dra|doctor|doctora)\b\.?\s+[A-Za-z]/gi) || []).length >= 2
       || /\b(?:doctors?|providers?)\s*:/i.test(t);
     const extras = /\b(?:meds?|medications?|rx)\s*:/i.test(t) || /\b[HR]\d{4}-\d{1,3}/i.test(t)
       || /\bgiveback\b/i.test(t) || /\b(?:meds?|medications?)\b/i.test(t);
-    return Boolean(zip && named && docs && extras);
+    return Boolean(zip && (named || titledLead) && docs && extras);
   }
 
   // The client's ZIP from her newest message that states one ("Ana Ruiz, 33196" / "ZIP 33196") — never a doctor's
@@ -739,14 +814,24 @@
     return "";
   }
 
+  function zipStatedIn(text) {
+    const t = String(text || "");
+    const labeled = t.match(/\bzip(?:\s*code)?\s*:?\s*(\d{5})\b/i);
+    if (labeled) return labeled[1];
+    const lead = t.split("\n")[0].match(/^[^\d\n]{2,80}?[,;\s]\s*(\d{5})\b/);
+    return (lead && lead[1]) || "";
+  }
+
   // "ZIP 33196 (latest) — the original request said 33156" on the loaded-workup card.
+  // The newest explicit user ZIP (latestQuery, then the saved zip) is what "latest" means — never an older saved value.
   function workupZipLine(workup) {
     const w = workup && typeof workup === "object" ? workup : {};
-    if (!w.zip) return "";
-    const county = gridCountyForZip(w.zip) || w.county || "";
-    const orig = String(w.originalQuery || "").match(/^[^\n]{0,120}?\b(\d{5})\b/);
-    const was = orig && orig[1] !== w.zip ? " — latest; the original request said " + orig[1] : "";
-    return "ZIP " + w.zip + (county ? " (" + county + ")" : "") + was;
+    const newest = zipStatedIn(w.latestQuery) || w.zip || "";
+    if (!newest) return "";
+    const county = gridCountyForZip(newest) || w.county || "";
+    const orig = zipStatedIn(w.originalQuery);
+    const was = orig && orig !== newest ? " — latest; the original request said " + orig : "";
+    return "ZIP " + newest + (county ? " (" + county + ")" : "") + was;
   }
 
   /** Same person? First names must agree. "Maya Ortega" never matches "Jordan Hale" or a spouse lead. */
@@ -873,6 +958,9 @@
     firstUserQuery,
     originalQueryIsLong,
     compareFollowUpLines,
+    compareFollowUpItems,
+    splitFollowUpItems,
+    followUpChatMessages,
     comparePlansLine,
     pastePlanSet,
     isFullClientList,

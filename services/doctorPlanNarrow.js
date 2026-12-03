@@ -418,6 +418,7 @@ function doctorEqualsCorrections(text) {
     if (!mm) continue;
     const right = mm[2];
     if (/\b[HR]\d{4}-\d{3}/i.test(right) || /\d+(?:\.\d+)?\s*(?:mg|mcg|ml|units?)\b/i.test(right) || /\bis\s+not\s+a\s+(?:med|medication|drug)\b/i.test(seg) || /\bnot\s+a\s+(?:med|medication|drug)\b/i.test(right)) continue;
+    if (R.isPlanOrCarrierName(mm[1]) || R.isPlanOrCarrierName(right)) continue;
     const npi = (right.match(/\b(\d{10})\b/) || [])[1] || '';
     const name = right.replace(/\([^)]*\)?/g, ' ').replace(/\bNPI\s*#?:?\s*\d{10}\b/gi, ' ').replace(/\b\d{10}\b/g, ' ')
       .replace(/^\s*(?:dr|dra|doctor|doctora)\.?\s+/i, '').replace(CRED_RE, ' ')
@@ -508,8 +509,16 @@ function identityFromUserMessage(text) {
   } catch (_) {
     titled = [];
   }
-  if (titled.length === 1) return { name: cleanAskedDoctorName(titled[0]) || titled[0], npi };
-  if (npi && titled.length > 1) return { name: cleanAskedDoctorName(titled[titled.length - 1]) || titled[titled.length - 1], npi };
+  if (titled.length === 1) {
+    const name = cleanAskedDoctorName(titled[0]) || titled[0];
+    if (R.isPlanOrCarrierName(name)) return npi ? { name: '', npi } : null;
+    return { name, npi };
+  }
+  if (npi && titled.length > 1) {
+    const name = cleanAskedDoctorName(titled[titled.length - 1]) || titled[titled.length - 1];
+    if (R.isPlanOrCarrierName(name)) return { name: '', npi };
+    return { name, npi };
+  }
   if (npi) return { name: '', npi };
   return null;
 }
@@ -1280,11 +1289,37 @@ function planRemovalAskLines(msgs) {
 // A med name RxNorm auto-corrected ("famotdidine" → famotidine): the row is priced and marked "verify", and Max asks
 // once — never a silent swap (standing rule, Yahoska 2026-10-20). Gone once she types the corrected name or says yes.
 function drugSpellingQuestions(drugs, askText) {
-  // RxNorm auto-correct already prices the row as "from → to (auto-corrected, verify)".
-  // Do not also ask "Did you mean …?" — one verify note is enough.
-  void drugs;
-  void askText;
-  return [];
+  // Unresolved ambiguous names get one "Did you mean" (Diatalezen → diltiazem). A row already
+  // mapped or priced as the suggestion (Troujeo → Toujeo) is not asked again (Yahoska / Mr. Paredes, 2026-12-03).
+  const blob = String(askText || '');
+  const esc = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const asked = [];
+  const skip = new Set();
+  for (const m of drugs || []) {
+    const raw = String(m.inputName || (m.nameCheck && m.nameCheck.input) || m.drugName || '').trim();
+    if (!raw) continue;
+    const key = raw.toLowerCase();
+    if (skip.has(key)) continue;
+    const nc = m.nameCorrection;
+    if (nc && nc.from && nc.to) {
+      skip.add(String(nc.from).toLowerCase());
+      continue;
+    }
+    const check = m.nameCheck;
+    const sug = String((check && check.suggestion) || m.suggestion || '').trim();
+    const lookup = String(m.lookupName || m.drugName || '').trim().toLowerCase();
+    if (sug && lookup && lookup === sug.toLowerCase() && (!check || check.status === 'corrected' || check.status === 'exact')) {
+      skip.add(key);
+      continue;
+    }
+    if (!check || (check.status !== 'ambiguous' && check.status !== 'not_found') || !sug) continue;
+    if (new RegExp(`Did you mean[\\s\\S]{0,40}\\b${esc(sug)}\\b[\\s\\S]{0,40}${esc(raw)}`, 'i').test(blob)) continue;
+    if (new RegExp(`\\b${esc(raw)}\\b[\\s\\S]{0,60}\\b${esc(sug)}\\b`, 'i').test(blob)
+      && /\b(?:yes|yeah|yep|correct|right|is|=|→|->|mapped|confirmed)\b/i.test(blob)) continue;
+    asked.push(`Did you mean **${sug}** for "${raw}"?`);
+    skip.add(key);
+  }
+  return asked;
 }
 const LW_planAddSet = (t, msgs) => require('./loadedWorkup').workupPlanAddSet(t, msgs);
 function planRemovalQuestions(askText) {
@@ -1424,6 +1459,8 @@ function doctorListBefore(msgs, i, depth = 0) {
     const isAdd = ADD_DOCTORS_RE.test(t);
     const titled = /\b(?:dr|dra|doctor)\.?\s+[A-Za-z]/i.test(t);
     if (!labeled && !titled) continue;
+    // "X = Dr. Y, …" is a mapping, not a new doctor list (Mr. Paredes / Yahoska, 2026-12-03).
+    if (doctorEqualsCorrections(t).length) continue;
     const f = parseCompareAsk(t);
     if (!f.doctors.length || (!labeled && !isAdd && f.doctors.length < 2)) continue;
     let names = f.doctors.map((d) => d.name);
@@ -1517,9 +1554,11 @@ function comparisonFollowUpRaw(messages) {
     const t = messageText(m);
     // A plan ask on a chat whose doctors were typed as a plain list ("Robert and Andrea, 33186, Dr. Nathalie Regalado,
     // Dr. Michael Weitz, …") — no "Doctors:" label: that earlier message is the doctor list.
-    const plainList = (planAsk.length || typeAsk || isDoctorMatchAnswer(msgs, lastUserAt)) && i < lastUserAt && !isWorkupMessage(t) && /\b(?:dr|dra|doctor)\.?\s+[A-Za-z]/i.test(t)
+    const mappingReply = doctorEqualsCorrections(latest).length > 0;
+    const plainList = (planAsk.length || typeAsk || isDoctorMatchAnswer(msgs, lastUserAt) || mappingReply) && i < lastUserAt && !isWorkupMessage(t) && /\b(?:dr|dra|doctor)\.?\s+[A-Za-z]/i.test(t)
       && parseCompareAsk(t).doctors.length >= (ADD_DOCTORS_RE.test(t) ? 1 : 2);
     if (!/\b(?:doctors?|drs?|providers?)\s*:/i.test(t) && !plainList) continue;
+    if (doctorEqualsCorrections(t).length) continue;
     const f = parseCompareAsk(t);
     if (f.doctors.length < (ADD_DOCTORS_RE.test(t) ? 1 : 2)) return null;
     let names = f.doctors.map((d) => d.name);
@@ -2325,7 +2364,12 @@ function namedPlanColumns(named, matrix, doctors) {
         ),
         partialDirectory: (isPartialDirectory(d, carrier) || incompleteGuest) && (dirDone || carrierWasAttempted(d, carrier)),
         orgCompleteMiss: carrier === 'HealthSun' && doctorIsOrg(d),
-        bothSourcesMiss: Boolean(net && net.bothSourcesMiss),
+        // UHC / Solis / Humana: ❌ only when medicare.gov was also checked (Mr. Paredes).
+        // A stub/saved Out with no network object is treated as a finished both-source miss.
+        bothSourcesMiss: Boolean(net && net.bothSourcesMiss)
+          || (!net && /^(UnitedHealthcare|Solis|Humana)$/.test(carrier)
+            && (outIds.has(key) || (carrier === 'UnitedHealthcare' && uhcUnlisted(d)))),
+        secondSourceNotRequired: !/^(UnitedHealthcare|Solis|Humana)$/.test(carrier),
       });
       if (status === NS.STATUS.IN) col.in.push(who);
       else if (status === NS.STATUS.OUT) col.out.push(who);
@@ -2448,9 +2492,11 @@ function healthsunChecked(d) {
   return (d.networks || []).some((x) => /healthsun/i.test(String(x.carrier)) && x.directoryStatus === 'checked');
 }
 
-/** UHC finished, the doctor is on no UHC plan, and UHC returned plan-level "not listed" answers. */
+/** UHC finished, the doctor is on no UHC plan, and UHC + medicare.gov both missed. */
 function uhcUnlisted(d) {
   if (!directoryFinished(d, 'UnitedHealthcare')) return false;
+  const net = networkForCarrier(d, 'UnitedHealthcare');
+  if (net && !net.bothSourcesMiss) return false;
   const uhc = (x) => carrierKey(String(x || '')) === 'UnitedHealthcare';
   if ((d.carriersIn || []).some(uhc) || (d.inNetworkPlans || []).some(uhc)) return false;
   return (d.outOfNetworkPlans || []).some(uhc);
@@ -2745,13 +2791,15 @@ function lowestStrengthCost(strengths) {
 }
 
 /** "⚠️ tadalafil cost varies by strength — confirm dose" for every drug split by strength on a table plan. */
-function strengthNotes(drugs, planIds) {
+function strengthNotes(drugs, planIds, opts = {}) {
+  const askText = String(opts.askText || '');
+  const hasDose = (s) => /\d\s*(?:mg|mcg|%|ml)\b/i.test(String(s || ''));
   const out = [];
   for (const r of drugs || []) {
     // Only when the tier or cost really differs by strength on a plan shown: every strength T1 $0 is just "T1 $0"
     // (Tony & Gerry Cabrera, 2026-10-19: "Glipizide cost varies by strength" under T1 $0 cells), and never once she
-    // confirmed the dose ("Levothyroxine Sodium 0.2 mg").
-    if (/\d\s*(?:mg|mcg|%|ml)\b/i.test(String(r.drugName || drugNameOf(r)))) continue;
+    // confirmed the dose ("Levothyroxine Sodium 0.2 mg", "metoprolol 100 mg" — Mr. Paredes / Yahoska, 2026-12-03).
+    if (hasDose(r.drugName) || hasDose(drugNameOf(r)) || hasDose(r.inputName)) continue;
     const differs = planIds.some((id) => {
       const row = drugRowFor(r, id);
       if (!row || !Array.isArray(row.strengths) || row.strengths.length < 2) return false;
@@ -2760,6 +2808,11 @@ function strengthNotes(drugs, planIds) {
     });
     if (!differs) continue;
     const name = (r.nameCorrection && r.nameCorrection.to) || drugNameOf(r);
+    if (name) {
+      const esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${esc}\\b[^\\n]{0,80}\\d+\\s*(?:mg|mcg|ml|units?)\\b`, 'i').test(askText)) continue;
+      if (new RegExp(`\\d+\\s*(?:mg|mcg|ml|units?)\\b[^\\n]{0,80}\\b${esc}\\b`, 'i').test(askText)) continue;
+    }
     out.push(`⚠️ ${name} cost varies by strength — confirm dose`);
   }
   return out;
@@ -4061,6 +4114,7 @@ const quietRestrictionMarks = (table) => String(table || '').replace(new RegExp(
 
 /** The meds legend, plus the "PA/QL ?" line only when a cell in this table uses it. QL stays off until she asks. */
 function medsLegendFor(table, opts = {}) {
+  if (opts.firstTable === false) return '';
   const base = opts.showQl === true ? R.MEDS_LEGEND_WITH_QL : R.MEDS_LEGEND;
   return String(table || '').includes(PA_QL_UNKNOWN) ? `${base} · ${PA_QL_LEGEND}` : base;
 }
@@ -4508,8 +4562,11 @@ function renderedAnswer(doctors, askText, opts = {}) {
   return withTimedOutNote(renderedAnswerRaw(doctors, askText, { ...opts, drugs: drugsIn }), doctors, drugsIn, { recheck: Boolean(opts.recheck) });
 }
 function tableLegend(askText, columns, messages) {
-  const compact = LW.lastTablePlanIds(messages || []).length > 0;
-  const base = compact ? R.COMPACT_LEGEND : R.LEGEND;
+  // Yahoska / Mr. Paredes, 2026-12-03: one compact legend on the first table only — never repeat under every table.
+  void askText;
+  const later = LW.lastTablePlanIds(messages || []).length > 0;
+  if (later) return '';
+  const base = R.COMPACT_LEGEND;
   return base + ((columns || []).some((p) => (p.inCarrier || []).length) ? ` · ${R.IN_STAR_LEGEND}` : '');
 }
 
@@ -4527,11 +4584,14 @@ function renderedAnswerRaw(doctors, askText, opts = {}) {
   // The grid message is the title, the grid, its legend and the meds — nothing else. "Why these plans" (and its
   // Excluded list) is gone; notes, warnings and questions go in a SEPARATE message after the grid (Yahoska,
   // 2026-10-17: "TOO MUCH TEXT … questions underneath the grid, I'm not looking at that … 2 separate messages").
-  const lines = [sel.header, '', gridTable(sel.doctors, top, { askText }), '', tableLegend(askText, top, opts.messages)];
+  const firstTable = !LW.lastTablePlanIds(opts.messages || []).length;
+  const legend = tableLegend(askText, top, opts.messages);
+  const lines = [sel.header, '', gridTable(sel.doctors, top, { askText }), ...(legend ? ['', legend] : [])];
   const showQl = R.quantityLimitsChoice(askText) === true;
   const meds = medsTable(drugs, top, sel.meds, { showQl, askText });
   if (meds) {
-    lines.push('', '**Meds**', '', quietRestrictionMarks(meds), '', medsLegendFor(meds, { showQl }), ...strengthNotes(drugs, top.map((p) => p.planId)));
+    const ml = medsLegendFor(meds, { showQl, firstTable });
+    lines.push('', '**Meds**', '', quietRestrictionMarks(meds), ...(ml ? ['', ml] : []), ...strengthNotes(drugs, top.map((p) => p.planId), { askText }));
   }
   // She typed drugs but no list could be read: say so, never drop the section silently.
   else if (medsUnreadable) lines.push('', '**Meds**', '', R.MEDS_UNREADABLE);
@@ -4542,7 +4602,8 @@ function renderedAnswerRaw(doctors, askText, opts = {}) {
   // but never on a plan set she named (twins are ranking-only).
   const twins = sel.named ? [] : (sel.sameNetwork || []).slice(0, 4).map((x) => `${x.plan.planId} = same doctor results as ${x.twin.planId}`);
   if (twins.length) follow.push(`Also checked: ${twins.join('; ')}.`);
-  for (const f of (sel.flags || []).filter((x) => /confirmed at enrollment|^⚠️ Not offered in |^⚠️ [^:\n]+: no eligible plan|in Max's plan data|left out since you asked for|^Ranking left out |D-SNP\/C-SNP plans left out|no 2027 WellCare directory/.test(x))) follow.push(f);
+  for (const l of extrasLines(sel)) follow.push(l);
+  for (const f of (sel.flags || []).filter((x) => /confirmed at enrollment|^⚠️ Not offered in |^⚠️ [^:\n]+: no eligible plan|in Max's plan data|left out since you asked for|^Ranking left out |D-SNP\/C-SNP plans left out|no 2027 WellCare directory|want me to|C-SNP|Eliquis|over half the doctors unchecked/.test(x))) follow.push(f);
   for (const name of [...String(askText || '').matchAll(/^Which plan:\s*(.+?)\.?$/gm)].map((m) => m[1].replace(/\.$/, '').trim()).filter(Boolean)) {
     follow.push(`⚠️ Which ${name} plan?`);
   }
@@ -4589,6 +4650,46 @@ function splitFollowUp(text) {
 }
 
 /**
+ * Each distinct warning / question is its own short bubble (Yahoska / Mr. Paredes, 2026-12-03).
+ * Spelling "Did you mean" lines stay one question; "No exact match" stays one question.
+ */
+function splitFollowUpItems(text) {
+  const t = String(text || '').trim();
+  if (!t) return [];
+  const chunks = [];
+  let buf = [];
+  const flush = () => { if (buf.length) { chunks.push(buf.join('\n')); buf = []; } };
+  for (const ln of t.split('\n')) {
+    const s = ln.trim();
+    if (!s) { flush(); continue; }
+    if (/Want this comparison as Excel or PDF/i.test(s) || /Show quantity limits\?/i.test(s) || /Continuing from structured facts only/i.test(s)) continue;
+    if (/^The original request named\b/i.test(s)) continue;
+    if (/^No exact match for:/i.test(s) || /^Did you mean/i.test(s) || /^Confirm the doctor match/i.test(s)) {
+      flush();
+      buf.push(s);
+      continue;
+    }
+    if (buf.length && (/^•/.test(s) || /^Reply /i.test(s) || /^Which doctor did you mean/i.test(s))) {
+      buf.push(s);
+      continue;
+    }
+    flush();
+    chunks.push(s);
+  }
+  flush();
+  const seen = new Set();
+  const items = [];
+  for (const c of chunks) {
+    const k = c.toLowerCase().slice(0, 80);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const isQ = /\?\s*$/.test(c) || /^No exact match/i.test(c) || /^Did you mean/i.test(c) || /^Confirm the doctor match/i.test(c) || /want me to\??\s*$/i.test(c);
+    items.push({ type: isQ ? 'question' : 'note', text: c });
+  }
+  return items;
+}
+
+/**
  * The model's notes must say what the grid shows (Gerry Cabrera, 2026-10-19: "checked 4 plans" over a 3-plan grid, a
  * CarePlus note after CarePlus was removed, "meds checked" when the lookup failed, a Devoted "carrier-level only —
  * confirm exact plan with Devoted" warning, one C-SNP line per plan, and Coello asked again after she confirmed him).
@@ -4603,6 +4704,9 @@ function noteFitsGrid(line, rendered) {
   // Devoted's directory answers for every Devoted plan: no carrier-level caveat. One server C-SNP line, never the model's.
   if (/carrier[-\s]level|confirm (?:the )?exact plan with/i.test(t)) return false;
   if (/\bc-?snp\b[^.\n]{0,60}\beligib|\beligib[^.\n]{0,60}\bconfirmed at enrollment/i.test(t)) return false;
+  if (/Want this comparison as Excel or PDF/i.test(t) || /Show quantity limits\?/i.test(t)) return false;
+  if (/Continuing from structured facts only/i.test(t)) return false;
+  if (/^The original request named\b/i.test(t) || /Couldn't read[\s\S]{0,80}type each as first and last name/i.test(t)) return false;
   // A plan ID that is not a grid column.
   const ids = [...t.matchAll(/\b([HR]\d{4}-\d{3})/gi)].map((m) => m[1].toUpperCase());
   if (gridIds.length && ids.some((id) => !gridIds.includes(id))) return false;
@@ -4699,6 +4803,9 @@ function selectModelNotes(blob, rendered) {
     if (/^(?:#+\s*)?\**\s*(?:medications?|meds|medicamentos?|medicinas?)\b[^|?]{0,50}$/i.test(t)) return false;
     if (!serverMeds && /^[❔✅❌]/u.test(t)) return false;
     if (/do you want the benefits or the excel\/?pdf export/i.test(t)) return false;
+    if (/Want this comparison as Excel or PDF/i.test(t) || /Show quantity limits\?/i.test(t)) return false;
+    if (/Continuing from structured facts only/i.test(t)) return false;
+    if (/^The original request named\b/i.test(t)) return false;
     if (/\bis removed,?\s+so only\b/i.test(t)) return false;
     if (/not confirmed[\s\S]{0,120}(?:don'?t|do not|never)\s+(?:read|assume|treat)[\s\S]{0,40}out of network/i.test(t)) return false;
     if (/\?\s*$/.test(t)) return true;
@@ -4751,20 +4858,21 @@ function fallbackAnswerRaw(doctors, askText, opts = {}) {
     lines.push(sel.header);
     lines.push('');
     lines.push(gridTable(sel.doctors, top, { askText }));
-    lines.push('');
-    lines.push(tableLegend(askText, top, opts.messages));
+    const legend = tableLegend(askText, top, opts.messages);
+    if (legend) { lines.push(''); lines.push(legend); }
     const extras = extrasLines(sel);
     if (extras.length) { lines.push(''); extras.forEach((l) => lines.push(l)); }
     const showQl = R.quantityLimitsChoice(askText) === true;
+    const firstTable = !LW.lastTablePlanIds(opts.messages || []).length;
     const meds = medsTable(drugs, top, sel.meds, { showQl, askText });
     if (meds) {
       lines.push('');
       lines.push('**Meds**');
       lines.push('');
       lines.push(quietRestrictionMarks(meds));
-      lines.push('');
-      lines.push(medsLegendFor(meds, { showQl }));
-      strengthNotes(drugs, top.map((p) => p.planId)).forEach((l) => lines.push(l));
+      const ml = medsLegendFor(meds, { showQl, firstTable });
+      if (ml) { lines.push(''); lines.push(ml); }
+      strengthNotes(drugs, top.map((p) => p.planId), { askText }).forEach((l) => lines.push(l));
       if (sel.medsToCheck.drugs.length) {
         lines.push(`Not checked yet on every plan: ${sel.medsToCheck.drugs.map(titleCase).join(', ')} — send the same ask again to finish the lookup.`);
       }
@@ -4804,6 +4912,8 @@ module.exports = {
   dropDanglingListLines,
   noteFitsGrid,
   splitFollowUp,
+  splitFollowUpItems,
+  drugSpellingQuestions,
   stripWhyThesePlans,
   stripStrengthSameNote,
   coreAllAnswer,
