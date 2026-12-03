@@ -396,6 +396,24 @@ function mergeMedications(existing, incoming) {
         continue;
       }
     }
+    if (!hit) {
+      try {
+        const DN = require('./drugNames');
+        if (typeof DN.agentSpellingMatch === 'function') {
+          hit = out.find((x) => DN.agentSpellingMatch(x.name, m.name));
+        }
+      } catch (_) { /* ignore */ }
+      if (hit) {
+        const incomingPriced = m.byPlanId && Object.values(m.byPlanId).some((v) => v && (v.verified || v.coverage));
+        const existingPriced = hit.byPlanId && Object.values(hit.byPlanId).some((v) => v && (v.verified || v.coverage));
+        if (incomingPriced || !existingPriced) {
+          hit.name = m.name;
+          Object.assign(hit.byPlanId, m.byPlanId || {});
+        }
+        if (m.screen) hit.screen = { ...(hit.screen || {}), ...m.screen };
+        continue;
+      }
+    }
     if (!hit) { out.push({ ...m, byPlanId: { ...(m.byPlanId || {}) } }); continue; }
     // A confirmed dose ("Levothyroxine Sodium is 0.2 mg") renames the saved med and its cells are for that strength
     // (Gerry Cabrera, 2026-10-19: the export still read "Levothyroxine Sodium" with the every-strength cell).

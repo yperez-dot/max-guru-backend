@@ -163,12 +163,27 @@ function similarity(a, b) {
 // A fuzzy match below this is a guess, not a correction: ask instead of pricing.
 const MIN_SIMILARITY = 0.75;
 
-// Agent-typed misspellings that must stay on the med list as a "did you mean", never dropped
-// and never silently swapped (Yahoska, 2026-12-03: Diatalezen → diltiazem, Troujeo → Toujeo).
+// Agent-typed misspellings Max already knows. Price the corrected name and REPLACE the typed
+// row — never a second ❔ "Diatalezen" / "Troujeo" next to Diltiazem / Toujeo (Yahoska /
+// Mr. Paredes live rerun after PR #281, 2026-12-03).
 const AGENT_MED_SPELLINGS = {
   diatalezen: 'diltiazem',
   troujeo: 'toujeo',
 };
+
+/** True when one name is a known agent typo of the other (Diatalezen ↔ diltiazem). */
+function agentSpellingMatch(a, b) {
+  const head = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/)[0] || '';
+  const x = head(a);
+  const y = head(b);
+  if (!x || !y || x === y) return false;
+  if (AGENT_MED_SPELLINGS[x] === y || AGENT_MED_SPELLINGS[y] === x) return true;
+  const toX = AGENT_MED_SPELLINGS[x];
+  if (toX && String(b || '').toLowerCase().includes(toX)) return true;
+  const toY = AGENT_MED_SPELLINGS[y];
+  if (toY && String(a || '').toLowerCase().includes(toY)) return true;
+  return false;
+}
 // Two different ingredients this close in RxNorm's score are a real tie: ask.
 const TIE_RATIO = 0.9;
 
@@ -227,7 +242,12 @@ async function resolveDrugName(raw, fetchImpl = fetch) {
 
   const localSpelling = AGENT_MED_SPELLINGS[base.toLowerCase()];
   if (localSpelling) {
-    return remember(base, input, { status: 'ambiguous', name: base, suggestion: localSpelling, alternatives: [], reason: 'spelling' });
+    return remember(base, input, {
+      status: 'corrected',
+      name: localSpelling,
+      from: base,
+      similarity: Number(similarity(base, localSpelling).toFixed(2)),
+    });
   }
 
   const comboQuery = comboIngs.length >= 2 ? comboIngs.join(' / ') : '';
@@ -543,6 +563,7 @@ module.exports = {
   similarity,
   resolveDrugName,
   AGENT_MED_SPELLINGS,
+  agentSpellingMatch,
   sameCoreDrug,
   drugTokensInText,
   restrictionsKnownFor,

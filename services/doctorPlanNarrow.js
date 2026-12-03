@@ -13,6 +13,7 @@ const PLAN_NAME = require('../artifacts/plan-name.js');
 const { plainWords, cleanName, titleCase, sameDoctorName, ROLE_WORDS_RE } = DN;
 // Loaded-workup set rules (plans / doctors / meds) live in one module.
 const LW = require('./loadedWorkup');
+const D = require('./drugNames');
 const { workupFacts, workupCarrierEditSet, WORKUP_LINE_RE, KEEP_EXACT_RE, PLAN_EDIT_VERB_RE, isPlanEditLine, PLAN_START, NEW_SET_VERB_RE, ONLY_PLANS_RE, REMOVE_RE, respelledDoctors, looseSameDoctor, fuzzySameDoctor, cleanAskedDoctorName, DOCTOR_REMOVE_RE, doctorRemovalClauses, NAME_TAIL_RE, SPECIALTY_RE, rawWords, doctorCoreWords, specialtyWords, removedByClauses, sameCoreDoctor, RESOLVED_DOCTOR, dedupeDoctorRows, DUPLICATE_Q_RE, duplicateQuestions, confirmedDuplicateRemovals } = LW;
 const NS = require('./networkStatus');
 
@@ -1289,17 +1290,23 @@ function planRemovalAskLines(msgs) {
 // A med name RxNorm auto-corrected ("famotdidine" → famotidine): the row is priced and marked "verify", and Max asks
 // once — never a silent swap (standing rule, Yahoska 2026-10-20). Gone once she types the corrected name or says yes.
 function drugSpellingQuestions(drugs, askText) {
-  // Unresolved ambiguous names get one "Did you mean" (Diatalezen → diltiazem). A row already
-  // mapped or priced as the suggestion (Troujeo → Toujeo) is not asked again (Yahoska / Mr. Paredes, 2026-12-03).
+  // Known agent typos (Diatalezen / Troujeo) are auto-corrected and replace the typed row —
+  // never a "Did you mean" plus a duplicate ❔ (Yahoska / Mr. Paredes, 2026-12-03).
   const blob = String(askText || '');
   const esc = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const asked = [];
   const skip = new Set();
+  const spellings = D.AGENT_MED_SPELLINGS || {};
   for (const m of drugs || []) {
     const raw = String(m.inputName || (m.nameCheck && m.nameCheck.input) || m.drugName || '').trim();
     if (!raw) continue;
     const key = raw.toLowerCase();
     if (skip.has(key)) continue;
+    const head = key.replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/)[0] || '';
+    if (spellings[head] || m.nameCorrection) {
+      skip.add(key);
+      continue;
+    }
     const nc = m.nameCorrection;
     if (nc && nc.from && nc.to) {
       skip.add(String(nc.from).toLowerCase());
@@ -2439,7 +2446,7 @@ function namedPlanColumns(named, matrix, doctors) {
 const R = require('./comparisonRules');
 const DENTAL = require('./dentalDirectory');
 const GROUPS = require('./medicalGroupRules');
-const { restrictionsUnknown } = require('./drugNames');
+const { restrictionsUnknown } = D;
 
 // Pending-lookup labels that cover each carrier (providerNetwork `pending`).
 const PENDING_FOR = {
@@ -3894,7 +3901,9 @@ function selectComparison(doctors, askText, opts = {}) {
     }
     if (doctorQs.length) qs.push(doctorQs.join(' Also: '));
     const top = out.columns;
-    if (!answered && !carriers.length && !ASKED.mustKeep.test(ask) && n > 2 && top.length && !top.some((p) => p.in.length === n)) {
+    if (!answered && !carriers.length && !ASKED.mustKeep.test(ask) && n > 2 && top.length
+      && !top.some((p) => p.in.length === n)
+      && top.some((p) => (p.out || []).length > 0)) {
       qs.push('No single plan has all the doctors. Which doctors are must-keep? (e.g. the PCP + cardiologist)');
     }
     if (!answered && !ASKED.network.test(ask) && top.some((p) => R.networkType(p.grid || { name: p.name }) === 'ppo') && top.some((p) => R.networkType(p.grid || { name: p.name }) === 'hmo')) {
@@ -4468,6 +4477,7 @@ function dropSupersededNameChecks(drugResults, askText) {
       const inName = String(o.inputName || '');
       if (suggestion && (R.sameDrug(n, suggestion) || suggestion.toLowerCase().includes(String(n).toLowerCase()) || (inName && suggestion.toLowerCase().includes(inName.toLowerCase())))) return true;
       if (LW.medTypoAlias(input, n) || LW.medTypoAlias(input, inName)) return true;
+      if (typeof D.agentSpellingMatch === 'function' && (D.agentSpellingMatch(input, n) || D.agentSpellingMatch(input, inName))) return true;
       return subs.some(([, to]) => R.sameDrug(n, to) || R.sameDrug(inName, to) || LW.medHead(n) === LW.medHead(to));
     });
   });
@@ -4503,6 +4513,13 @@ function medsTable(drugResults, plans, knownMeds = [], opts = {}) {
     seen.add(name.toLowerCase());
     // "rasuvostatin" was looked up as rosuvastatin: the typed name is answered, not an unchecked row.
     if (r.inputName) seen.add(String(r.inputName).toLowerCase());
+    if (r.nameCorrection && r.nameCorrection.from) seen.add(String(r.nameCorrection.from).toLowerCase());
+    if (typeof D.agentSpellingMatch === 'function') {
+      for (const [from, to] of Object.entries(D.AGENT_MED_SPELLINGS || {})) {
+        if (D.agentSpellingMatch(from, name) || D.agentSpellingMatch(from, r.inputName)) seen.add(from);
+        if (to && (String(name).toLowerCase().includes(to) || String(r.inputName || '').toLowerCase().includes(to))) seen.add(from);
+      }
+    }
     // A vitamin / supplement is OFTEN not on a formulary (OTC), but some plans do list it: a covered answer
     // always shows as-is; only a cell with no covered answer says "OTC vitamin" (Paula Harris, 2026-10-13).
     if (R.isOtcSupplement(r.inputName || name)) {
@@ -4535,7 +4552,7 @@ function medsTable(drugResults, plans, knownMeds = [], opts = {}) {
   }
   for (const m of knownMeds || []) {
     const name = String(m || '').trim();
-    if (!name || [...seen].some((x) => R.sameDrug(x, name) || sameMedProduct(x, name))) continue;
+    if (!name || [...seen].some((x) => R.sameDrug(x, name) || sameMedProduct(x, name) || (typeof D.agentSpellingMatch === 'function' && D.agentSpellingMatch(x, name)))) continue;
     seen.add(name.toLowerCase());
     rows.push(`| ${titleCase(name)} | ${plans.map(() => R.UNCHECKED).join(' | ')} |`);
   }
@@ -4761,6 +4778,10 @@ function noteFitsGrid(line, rendered) {
   const t = String(line || '').trim();
   if (!t) return false;
   const { grid, followUp } = splitFollowUp(rendered);
+  // Don't claim no plan has all the doctors (or ask must-keep) unless a table cell is actually ❌.
+  // The legend always contains ❌; ❔-only gaps are not enough (Yahoska / Mr. Paredes after PR #281).
+  if (/No single plan has all the doctors|which doctors are must-keep/i.test(t)
+    && !grid.split('\n').some((l) => /^\|/.test(l) && /❌/.test(l))) return false;
   const gridIds = [...new Set([...grid.matchAll(/\b([HR]\d{4}-\d{3})/gi)].map((m) => m[1].toUpperCase()))];
   // Devoted's directory answers for every Devoted plan: no carrier-level caveat. One server C-SNP line, never the model's.
   if (/carrier[-\s]level|confirm (?:the )?exact plan with/i.test(t)) return false;

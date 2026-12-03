@@ -968,7 +968,8 @@ async function lookupDoctor(input, { deadlineAt, npiCap = SINGLE_NPI_CAP, useCac
 
   const full = (async () => {
     const askedSpecialty = extractAskedSpecialty(rawName) || input.specialty || input.requestedSpecialty || '';
-    const records = await resolveNpiRecords({
+    const pastedNpi = extractNpi(doctorName) || extractNpi(rawName);
+    let records = await resolveNpiRecords({
       doctorName,
       zip,
       state: input.state || 'FL',
@@ -979,13 +980,22 @@ async function lookupDoctor(input, { deadlineAt, npiCap = SINGLE_NPI_CAP, useCac
     if (!records.length) {
       // Offer the closest real doctors instead of asking the agent for an NPI.
       const suggestions = await suggestSimilarProviders({ doctorName, zip, state: input.state || 'FL' }).catch(() => []);
-      return notFoundResult(doctorName, suggestions);
+      const spellingPick = typeof npiRegistryMod.uniqueSpellingMedicalPick === 'function'
+        ? npiRegistryMod.uniqueSpellingMedicalPick(suggestions, doctorName)
+        : null;
+      if (spellingPick && spellingPick.npi && typeof npiRegistryMod.lookupByNumber === 'function') {
+        const numbered = await npiRegistryMod.lookupByNumber(spellingPick.npi).catch(() => []);
+        const medical = (numbered || []).filter((r) => !npiRegistryMod.isDentistRecord(r));
+        if (medical.length) records = medical;
+      }
+      if (!records.length) return notFoundResult(doctorName, suggestions);
     }
     // Two real people with the name she typed near her ZIP (a PA and a dentist): ask which one — never pick silently.
     // A specialty she named ("Surgeon") ranks first; a unique specialty match is picked; zero specialty
     // matches is an ask, never a silent CRNA / wrong-specialty pick (Maritza Paredes, 2026-12-03).
-    // A name with an NPI, or one plausible person, is looked up as before.
-    if (!extractNpi(input.npi) && !extractNpi(doctorName)) {
+    // A name with an NPI she typed is looked up as before. A Grok-injected dentist NPI on a
+    // medical list still goes through selectNpiRecords (Alessandro Vila → Villa DDS, 2026-12-03).
+    if (!pastedNpi) {
       const sel = selectNpiRecords(records, rawName, zip, { specialty: askedSpecialty });
       if (sel.ask.length && !sel.pick.length) return notFoundResult(doctorName, sel.ask);
       if (sel.ask.length >= 2) return notFoundResult(doctorName, sel.ask);
@@ -1003,6 +1013,12 @@ async function lookupDoctor(input, { deadlineAt, npiCap = SINGLE_NPI_CAP, useCac
     // A dentist is checked in the plans' DENTAL networks only — the Medicare medical directories do not
     // list dentists, so a miss there read ❌ on every plan (Gerry Cabrera / Salome Fraga, 2026-10-19).
     if (picked[0] && picked[0].isDentist) {
+      if (!DENTAL_HINT_RE.test(rawName) && !DENTAL_HINT_RE.test(doctorName) && !pastedNpi) {
+        const extra = typeof npiRegistryMod.candidateFromRecord === 'function'
+          ? npiRegistryMod.candidateFromRecord(records[0], { sameName: false, spelling: true, isDentist: true })
+          : { name: picked[0].name, npi: picked[0].npi, specialty: picked[0].specialty, city: '', spelling: true, isDentist: true };
+        return notFoundResult(doctorName, [extra]);
+      }
       live.phase = 'dental';
       return dentalDoctorResult(doctorName, picked[0], { zip, planYear, deadlineAt: until });
     }

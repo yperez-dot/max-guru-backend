@@ -92,21 +92,24 @@ test('newest explicit ZIP 33126 wins over a saved 33156; the card does not call 
   assert.match(line, /original request said 33156/);
 });
 
-test('Diatalezen and Troujeo stay on the list as a did-you-mean, never dropped', async () => {
+test('Diatalezen and Troujeo auto-correct and replace the typed row', async () => {
   D._nameCache.clear();
   const diat = await D.resolveDrugName('Diatalezen', async () => ({ ok: true, async text() { return '{}'; } }));
-  assert.equal(diat.status, 'ambiguous');
-  assert.equal(diat.suggestion, 'diltiazem');
+  assert.equal(diat.status, 'corrected');
+  assert.equal(diat.name, 'diltiazem');
   assert.equal(diat.input, 'Diatalezen');
+  assert.match(String(diat.query), /diltiazem/i);
   const trou = await D.resolveDrugName('Troujeo', async () => ({ ok: true, async text() { return '{}'; } }));
-  assert.equal(trou.status, 'ambiguous');
-  assert.equal(trou.suggestion, 'toujeo');
+  assert.equal(trou.status, 'corrected');
+  assert.equal(trou.name, 'toujeo');
   const f = C.parseCompareAsk(PASTE);
   assert.ok(f.meds.includes('Diatalezen') && f.meds.includes('Troujeo'));
+  assert.equal(D.agentSpellingMatch('Diatalezen', 'Diltiazem HCL'), true);
+  assert.equal(D.agentSpellingMatch('Troujeo', 'Toujeo Solostar'), true);
 });
 
 const N = require('./doctorPlanNarrow');
-const { selectNpiRecords } = require('./npiRegistry');
+const { selectNpiRecords, uniqueSpellingMedicalPick, lastNameClose } = require('./npiRegistry');
 const { planNetworkStatus, STATUS } = require('./networkStatus');
 const DE = require('./doctorEntries');
 const HTML = fs.readFileSync(path.join(__dirname, '../artifacts/max-demo-FINAL-v7.html'), 'utf8');
@@ -213,13 +216,12 @@ test('❌ is only Out when both the carrier directory and medicare.gov missed', 
   assert.ok(outCols[0].out.includes('Raul Mitrani'));
 });
 
-test('Diatalezen gets a did-you-mean; resolved Troujeo is not re-asked', () => {
+test('resolved Diatalezen / Troujeo are not re-asked as did-you-mean', () => {
   const qs = N.drugSpellingQuestions([
-    { drugName: 'Diatalezen', inputName: 'Diatalezen', nameCheck: { status: 'ambiguous', input: 'Diatalezen', suggestion: 'diltiazem' } },
+    { drugName: 'diltiazem', inputName: 'Diatalezen', nameCorrection: { from: 'Diatalezen', to: 'diltiazem' } },
     { drugName: 'Toujeo', inputName: 'Troujeo', nameCorrection: { from: 'Troujeo', to: 'Toujeo' } },
   ], PASTE);
-  assert.ok(qs.some((q) => /diltiazem/i.test(q) && /Diatalezen/i.test(q)));
-  assert.ok(!qs.some((q) => /Toujeo|Troujeo/i.test(q)));
+  assert.equal(qs.length, 0);
 });
 
 test('metoprolol 100 mg drops the strength warning', () => {
@@ -377,6 +379,11 @@ test('Villa confirm-which-one stays pending; a dentist is never auto-picked with
   const silent = selectNpiRecords([dentist], 'Alessandro Villa', '33126');
   assert.deepEqual(silent.pick, []);
   assert.ok(silent.ask.length >= 1);
+  const vilaTypo = selectNpiRecords([dentist], 'Alessandro Vila', '33126');
+  assert.deepEqual(vilaTypo.pick, []);
+  assert.ok(vilaTypo.ask.length >= 1);
+  assert.equal(vilaTypo.ask[0].npi, '1841580453');
+  assert.match(String(vilaTypo.ask[0].specialty), /dentist/i);
   const medical = selectNpiRecords([dentist, md], 'Alessandro Villa', '33126');
   assert.equal(medical.pick.length, 1);
   assert.equal(medical.pick[0].number, '1991991991');
@@ -468,3 +475,192 @@ test('HTML: no Export Excel/PDF/Dismiss after a comparison reply; full paste ski
   assert.match(HTML, /skipStale/);
   assert.match(HTML, /isBareExportAsk\(content\)\) \{\n\s*if \(fromComposer\) clearComposer\(\);\n\s*setMessages\(prev => \[\.\.\.prev, \{ role: "user", content, time: nowLabel\(\) \}, tableOffer\(lastTable\)\]\);/);
 });
+
+// Yahoska live rerun after PR #281 — exact typo'd paste (Vila / Diatalezen / Troujeo / Mitriani / Dylweski).
+const UHC = { planId: 'H5420-001', name: 'UHC MedicareMax FL-0028 (H5420-001)' };
+const DRMAX = { planId: 'H4140-022', name: 'Doctors DrMax-Dade (H4140-022)' };
+const SOLIS = { planId: 'H0982-022', name: 'Solis Healthy Living (H0982-022)' };
+const PRICED = () => ({ verified: true, coverage: 'covered', tier: '2', costShare: '$0' });
+
+test('typo paste: resolved Diatalezen/Troujeo replace the original ❔ rows in the table, workup, and export', () => {
+  const drugs = [
+    {
+      drugName: 'Diltiazem HCL',
+      inputName: 'Diatalezen',
+      nameCorrection: { from: 'Diatalezen', to: 'diltiazem' },
+      byPlanId: { 'H5420-001': PRICED(), 'H4140-022': PRICED(), 'H0982-022': PRICED() },
+    },
+    {
+      drugName: 'Toujeo Solostar',
+      inputName: 'Troujeo',
+      nameCorrection: { from: 'Troujeo', to: 'toujeo' },
+      byPlanId: {
+        'H5420-001': { verified: true, coverage: 'covered', tier: '3', costShare: '$25' },
+        'H4140-022': { verified: true, coverage: 'covered', tier: '3', costShare: '$47' },
+        'H0982-022': { verified: true, coverage: 'covered', tier: '3', costShare: '$47' },
+      },
+    },
+  ];
+  const table = N.medsTable(drugs, [UHC, DRMAX, SOLIS], { knownMeds: MEDS, askText: PASTE });
+  assert.match(table, /Diltiazem/i);
+  assert.match(table, /Toujeo/i);
+  assert.doesNotMatch(table, /\|\s*Diatalezen\s*\|/i);
+  assert.doesNotMatch(table, /\|\s*Troujeo\s*\|/i);
+  const rows = table.split('\n').filter((l) => /^\|/.test(l) && !/Drug|\-\-\-/.test(l));
+  assert.equal(rows.filter((l) => /Diltiazem|Diatalezen/i.test(l)).length, 1);
+  assert.equal(rows.filter((l) => /Toujeo|Troujeo/i.test(l)).length, 1);
+
+  const merged = W.mergeMedications(
+    [{ name: 'Diatalezen', byPlanId: {} }, { name: 'Troujeo', byPlanId: {} }, { name: 'Eliquis', byPlanId: {} }],
+    [
+      { name: 'Diltiazem HCL', byPlanId: { 'H5420-001': PRICED() } },
+      { name: 'Toujeo Solostar', byPlanId: { 'H5420-001': { verified: true, coverage: 'covered', tier: '3', costShare: '$25' } } },
+    ],
+  );
+  assert.equal(merged.filter((m) => /diatalezen|diltiazem/i.test(m.name)).length, 1);
+  assert.equal(merged.filter((m) => /troujeo|toujeo/i.test(m.name)).length, 1);
+  assert.ok(merged.some((m) => /diltiazem/i.test(m.name)));
+  assert.ok(merged.some((m) => /toujeo/i.test(m.name)));
+
+  const EXP = require('../artifacts/comparison-export.js');
+  const payload = EXP.buildExportPayload(
+    [UHC, DRMAX, SOLIS],
+    `${PASTE}\n\n${table}`,
+    { planSetFixed: true, drugs, knownMeds: MEDS },
+  );
+  const names = (payload.drugs || []).map((d) => d.name);
+  assert.equal(names.filter((n) => /diatalezen|diltiazem/i.test(n)).length, 1);
+  assert.equal(names.filter((n) => /troujeo|toujeo/i.test(n)).length, 1);
+});
+
+test('Vila (typo) never auto-picks the dentist; unique 1-typo MDs do auto-pick', () => {
+  assert.equal(lastNameClose('Vila', 'Villa'), true);
+  assert.equal(lastNameClose('Mitriani', 'Mitrani'), true);
+  assert.equal(lastNameClose('Dylweski', 'Dylewski'), true);
+  assert.equal(uniqueSpellingMedicalPick([{
+    name: 'Alessandro Villa, DDS, MPH',
+    npi: '1841580453',
+    specialty: 'Dentist',
+    spelling: true,
+    isDentist: true,
+  }], 'Alessandro Vila'), null);
+  assert.equal(uniqueSpellingMedicalPick([{
+    name: 'Raul Mitrani, MD',
+    npi: '1356397020',
+    specialty: 'Internal Medicine',
+    spelling: true,
+    isDentist: false,
+  }], 'Raul Mitriani').npi, '1356397020');
+  assert.equal(uniqueSpellingMedicalPick([{
+    name: 'Mark Richard Dylewski, MD',
+    npi: '1235136151',
+    specialty: 'Thoracic Surgery',
+    spelling: true,
+  }], 'Mark Dylweski').npi, '1235136151');
+  const dentist = {
+    number: '1841580453',
+    enumeration_type: 'NPI-1',
+    basic: { first_name: 'ALESSANDRO', last_name: 'VILLA', credential: 'DDS, MPH' },
+    taxonomies: [{ desc: 'Dentist', primary: true, code: '122300000X' }],
+    addresses: [{ address_purpose: 'LOCATION', city: 'MIAMI', state: 'FL', postal_code: '331260000' }],
+  };
+  const sel = N.selectComparison([{
+    requestedName: 'Alessandro Vila',
+    doctorName: 'Alessandro Vila',
+    status: 'not_found',
+    suggestions: selectNpiRecords([dentist], 'Alessandro Vila', '33126').ask,
+  }], PASTE, { answered: true });
+  const q = [sel.doctorQuestion, ...(sel.questions || [])].filter(Boolean).join('\n');
+  assert.match(q, /No exact match for:/);
+  assert.match(q, /Alessandro Vila/);
+  assert.match(q, /Villa/);
+  assert.match(q, /Dentist|DDS/i);
+  assert.doesNotMatch(q, /check dental directory/i);
+});
+
+test('must-keep is not asked when every doctor gap is ❔, only when someone is ❌', () => {
+  const unknownDoc = (name) => ({
+    requestedName: name,
+    doctorName: name,
+    status: 'timeout',
+    inNetworkPlans: [],
+    outOfNetworkPlans: [],
+    networks: [],
+  });
+  const gaps = FIVE.map(unknownDoc);
+  const noOut = N.selectComparison(gaps, 'ZIP 33126.', {});
+  assert.ok(!(noOut.questions || []).some((q) => /No single plan has all|must-keep/i.test(q)));
+  const withOut = N.selectComparison([
+    { requestedName: 'Sergio Garcia', doctorName: 'SERGIO GARCIA', status: 'done', inNetworkPlans: ['UHC MedicareMax (H5420-001)'], outOfNetworkPlans: [] },
+    { requestedName: 'Julio Pita', doctorName: 'JULIO PITA', status: 'done', inNetworkPlans: ['UHC MedicareMax (H5420-001)'], outOfNetworkPlans: [] },
+    { requestedName: 'Raul Mitriani', doctorName: 'RAUL MITRANI', status: 'done', inNetworkPlans: [], outOfNetworkPlans: ['UHC MedicareMax (H5420-001)'] },
+    { requestedName: 'Mark Dylweski', doctorName: 'MARK DYLEWSKI', status: 'done', inNetworkPlans: ['UHC MedicareMax (H5420-001)'], outOfNetworkPlans: [] },
+  ], 'ZIP 33126. No Medicaid. No C-SNP.', {});
+  assert.ok((withOut.questions || []).some((q) => /No single plan has all|must-keep/i.test(q)));
+  const namedGaps = N.selectComparison(gaps, PASTE + '\nCompare H4140-022 and H0982-022', {});
+  assert.ok(!(namedGaps.questions || []).some((q) => /No single plan has all|must-keep/i.test(q)));
+  const rendered = N.renderedAnswer(gaps, PASTE + '\nCompare H4140-022 and H0982-022', { drugs: [] });
+  assert.doesNotMatch(rendered, /must-keep|No single plan has all/i);
+  assert.equal(N.noteFitsGrid('No single plan has all the doctors. Which doctors are must-keep?', rendered), false);
+});
+
+test('Toujeo: medicare.gov not_covered still takes the Solis book (insulin)', async () => {
+  const F = require('./formularyLookup');
+  D._nameCache.clear();
+  const json = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) });
+  const stub = async (url, opts = {}) => {
+    const u = String(url);
+    if (/\/drugs\/cost$/.test(u)) {
+      const body = JSON.parse(opts.body || '{}');
+      const ndcs = (body.prescriptions || []).map((x) => x.ndc);
+      return json({
+        plans: (body.plans || []).map((plan) => ({
+          plan,
+          costs: [{ drug_costs: ndcs.map((n) => ({ ndc: n, tier: null, covered: false, coverage_reason: 'NOT_IN_FORMULARY' })) }],
+          restrictions: [],
+          excluded_drugs: [],
+        })),
+      });
+    }
+    if (u.includes('/rxcui.json')) return json({ idGroup: { rxnormId: ['261242'] } });
+    if (u.includes('/approximateTerm.json')) return json({ approximateGroup: {} });
+    if (u.includes('/drugs/autocomplete')) return json({ drugs: [{ rxcui: '261242', name: 'toujeo' }] });
+    if (/\/rxcui\/\d+\/related\.json/.test(u)) {
+      return json({ relatedGroup: { conceptGroup: [{ tty: 'SCD', conceptProperties: [{ rxcui: '847232', name: 'insulin glargine 300 UNT/ML Pen Injector', tty: 'SCD' }] }] } });
+    }
+    if (/\/rxcui\/\d+\/ndcs\.json/.test(u)) return json({ ndcGroup: { ndcList: { ndc: ['00088221905'] } } });
+    if (u.includes('/ndcproperties.json')) {
+      return json({ ndcPropertyList: { ndcProperty: [{ propertyConceptList: { propertyConcept: [{ propName: 'LABEL_TYPE', propValue: 'HUMAN PRESCRIPTION DRUG' }] } }] } });
+    }
+    if (u.includes('/ndcstatus.json')) return json({ ndcStatus: { conceptName: 'insulin glargine 300 UNT/ML Pen Injector' } });
+    return json({}, 404);
+  };
+  const r = await F.lookupFormulary({ drugName: 'Toujeo', planIds: ['H0982-022'], year: 2027 }, stub);
+  const row = r.byPlanId['H0982-022'];
+  assert.ok(row, 'Solis row present');
+  assert.equal(row.coverage, 'covered');
+  assert.equal(Number(row.tier), 3);
+  assert.match(String(row.source), /Solis/i);
+});
+
+test('Toujeo on Solis is the book row (IRA $35), not ⚠️ confirm in Sunfire', () => {
+  const S = require('./solisFormulary');
+  const hit = S.solisFormularyLookup('toujeo', 'H0982-022', 2027);
+  assert.ok(hit && hit.verified && hit.coverage === 'covered');
+  assert.ok(hit.tier);
+  const EXP = require('../artifacts/comparison-export.js');
+  const cell = N.drugCell(
+    { verified: true, coverage: 'covered', tier: hit.tier, costShare: '$47', source: hit.source, pa: hit.pa, st: hit.st, ql: hit.ql },
+    false,
+    { drugName: 'Toujeo Solostar' },
+  );
+  assert.equal(cell, EXP.formatMedCell(
+    { verified: true, coverage: 'covered', tier: hit.tier, costShare: '$47', source: hit.source },
+    null,
+    { drugName: 'Toujeo Solostar' },
+  ));
+  assert.match(cell, /T\d/);
+  assert.match(cell, /\$35/);
+  assert.doesNotMatch(cell, /confirm in Sunfire/i);
+});
+

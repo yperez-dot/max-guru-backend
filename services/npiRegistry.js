@@ -606,6 +606,15 @@ function spellingDistance(a, b) {
   return d[x.length][y.length];
 }
 
+/** Same last name, or one typo / extra letter (Vila ↔ Villa, Mitriani ↔ Mitrani). */
+function lastNameClose(a, b) {
+  const x = String(a || '').toLowerCase().replace(/[^a-z]/g, '');
+  const y = String(b || '').toLowerCase().replace(/[^a-z]/g, '');
+  if (!x || !y) return false;
+  if (x === y || x.includes(y) || y.includes(x)) return true;
+  return spellingDistance(x, y) <= 1;
+}
+
 const DENTAL_ASK_RE = /\b(?:dds|d\.d\.s|dmd|d\.m\.d|dentist\w*|dentisry|dental|orthodont\w*|endodont\w*|periodont\w*|prosthodont\w*)\b/i;
 const DENTIST_CRED_RE = /\b(?:D\.?D\.?S|D\.?M\.?D)\b/i;
 
@@ -632,8 +641,10 @@ function surnameTokens(str) {
  * "John Mortyko" → John A Morytko, MD (one swapped letter). Candidates come from
  * the same last name, the same first name + first 3 letters, and the first 4
  * letters; they rank by spelling distance, same first name, nearest ZIP.
- * `spelling: true` marks a different spelling of the last name. A suggestion is
- * never used until she picks it.
+ * `spelling: true` marks a different spelling of the last name. Unique 1-typo
+ * treating MDs are auto-picked so directories can run; a dentist-only 1-typo
+ * (Alessandro Vila → Alessandro Villa DDS) is asked, never auto-matched
+ * (Yahoska / Mr. Paredes, 2026-12-03).
  */
 async function suggestSimilarProviders({ doctorName = '', zip, state = 'FL', limit = 3 } = {}) {
   const parsed = parseName(cleanDoctorQuery(doctorName));
@@ -651,7 +662,15 @@ async function suggestSimilarProviders({ doctorName = '', zip, state = 'FL', lim
     const p = new URLSearchParams({ version: '2.1', enumeration_type: 'NPI-1', state, limit: '200', ...q });
     const data = await fetchJSON(`${NPI_REGISTRY_BASE}?${p}`);
     for (const r of data?.results || []) {
-      if (seen.has(r.number) || !isTreating(r, { dental })) continue;
+      if (seen.has(r.number)) continue;
+      const treating = isTreating(r, { dental });
+      // 1-typo last name that only hits a dentist: still surface them so Max can ASK
+      // which Alessandro Villa, never auto-pick a DDS on a medical list (Vila, 2026-12-03).
+      const dentistClose = !dental && isDentistRecord(r)
+        && first
+        && firstNameAgrees(r, first)
+        && lastNameClose(r.basic?.last_name, last);
+      if (!treating && !dentistClose) continue;
       seen.add(r.number);
       found.push(r);
     }
@@ -708,8 +727,28 @@ async function suggestSimilarProviders({ doctorName = '', zip, state = 'FL', lim
       specialty: ((r.taxonomies || []).find((t) => t.primary) || (r.taxonomies || [])[0] || {}).desc || '',
       city: String(loc.city || '').toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase()),
       spelling: dist > 0,
+      isDentist: isDentistRecord(r),
     };
   });
+}
+
+/**
+ * Unique treating MD whose last name is one typo from what she typed, same first name.
+ * Used so Mitriani / Dylweski actually hit the carrier directories. Dentists never qualify.
+ */
+function uniqueSpellingMedicalPick(suggestions, doctorName) {
+  const parsed = parseName(cleanDoctorQuery(doctorName));
+  const last = String(parsed.lastName || '');
+  const first = String(parsed.firstName || '');
+  if (!first || last.replace(/[^A-Za-z]/g, '').length < 4) return null;
+  const medical = (suggestions || []).filter((s) => {
+    if (!s || !s.npi || !s.spelling) return false;
+    if (s.isDentist || /dentist/i.test(String(s.specialty || ''))) return false;
+    const pn = parseName(cleanDoctorQuery(s.name));
+    if (!lastNameClose(pn.lastName, last)) return false;
+    return firstNameAgrees({ basic: { first_name: pn.firstName, middle_name: pn.middleName } }, first);
+  });
+  return medical.length === 1 ? medical[0] : null;
 }
 
 /**
@@ -756,7 +795,7 @@ function sameNameCandidates(records, doctorName, zip, { max = 4, specialty } = {
     const b = r.basic || {};
     const fn = String(b.first_name || '').toUpperCase();
     const last = String(b.last_name || '').toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).join('');
-    if (fn !== qf || !last.includes(ql)) return false;
+    if (fn !== qf || !(last.includes(ql) || ql.includes(last) || lastNameClose(last, ql))) return false;
     if (!isTreating(r, { dental: true }) || !near(r)) return false;
     seen.add(r.number);
     return true;
@@ -812,9 +851,11 @@ function selectNpiRecords(records, doctorName, zip, { specialty, max = 4 } = {})
     const same = sameNameCandidates(pool.length ? pool : ranked, doctorName, zip);
     if (same.length >= 2) return { pick: [], ask: same };
     // "confirm which one" / a dentist with no dental hint: never a silent pick
-    // (Alessandro Villa DDS auto-picked; Yahoska / Mr. Paredes, 2026-12-03).
+    // (Alessandro Villa DDS auto-picked; typo "Vila" must also ask — Yahoska / Mr. Paredes, 2026-12-03).
     if (confirmWhich || (!dentalHint && firstOk.length && !medicalOk.length)) {
-      return { pick: [], ask: same.length ? same : askOf(pool.length ? pool : firstOk, { sameName: true }) };
+      const recLast = String((firstOk[0] && firstOk[0].basic && firstOk[0].basic.last_name) || '');
+      const spelling = Boolean(parsed.lastName) && spellingDistance(recLast, parsed.lastName) > 0;
+      return { pick: [], ask: same.length ? same : askOf(pool.length ? pool : firstOk, { sameName: !spelling, spelling }) };
     }
     // A different first name is a different person — never silently swap
     // (Alessandro Vila ↛ Raul Ivan Vila, pathologist; Yahoska, 2026-12-03).
@@ -863,7 +904,7 @@ function sameNameDirectoryHit({ askedName, specialty, lookedUpNpi, hits } = {}) 
     const fn = String(pn.firstName || '').toUpperCase();
     const ln = String(pn.lastName || '').toUpperCase().replace(/[^A-Z]/g, '');
     if (fn && fn !== qf) continue;
-    if (ln && !ln.includes(ql) && !ql.includes(ln)) continue;
+    if (ln && !ln.includes(ql) && !ql.includes(ln) && !lastNameClose(ln, ql)) continue;
     if (!fn && !ln) {
       const blob = name.toUpperCase().replace(/[^A-Z]/g, '');
       if (!blob.includes(qf) || !blob.includes(ql)) continue;
@@ -889,6 +930,8 @@ module.exports = {
   isTreating,
   joinedParticleSplits,
   suggestSimilarProviders,
+  uniqueSpellingMedicalPick,
+  lastNameClose,
   spellingDistance,
   cleanDoctorQuery,
   NPI_REGISTRY_BASE,
