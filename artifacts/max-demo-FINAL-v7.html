@@ -733,6 +733,20 @@
     return [ing, form].filter(Boolean).join("|");
   }
 
+  const AGENT_MED_SPELLINGS = { diatalezen: "diltiazem", troujeo: "toujeo" };
+  function agentMedHead(name) {
+    return String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/)[0] || "";
+  }
+  function sameAgentMedSpelling(a, b) {
+    const ha = agentMedHead(a);
+    const hb = agentMedHead(b);
+    if (!ha || !hb || ha === hb) return false;
+    if (AGENT_MED_SPELLINGS[ha] === hb || AGENT_MED_SPELLINGS[hb] === ha) return true;
+    if (AGENT_MED_SPELLINGS[ha] && String(b || "").toLowerCase().indexOf(AGENT_MED_SPELLINGS[ha]) >= 0) return true;
+    if (AGENT_MED_SPELLINGS[hb] && String(a || "").toLowerCase().indexOf(AGENT_MED_SPELLINGS[hb]) >= 0) return true;
+    return false;
+  }
+
   /** One row per requested med: combo variants and "did you mean" fragments collapse. */
   function foldExportDrugs(drugs) {
     const list = (drugs || []).filter((d) => d && !isChatPromptDrugName(d && d.name));
@@ -742,6 +756,7 @@
     list.forEach((d) => {
       const ings = ingsOf(d);
       const hit = out.find((x) => {
+        if (sameAgentMedSpelling(x.name, d.name)) return true;
         const o = ingsOf(x);
         const firstTokName = (n) => String(n || "").toLowerCase().replace(/[^a-z\s]/g, " ").trim().split(/\s+/)[0] || "";
         const fa = firstTokName(x.name); const fb = firstTokName(d.name);
@@ -810,6 +825,7 @@
     out.forEach((d) => {
       const tok = firstTok(d.name);
       const hit = collapsed.find((x) => {
+        if (sameAgentMedSpelling(x.name, d.name)) return true;
         const t = firstTok(x.name);
         if (!t || !tok) return false;
         if (t === tok) return true;
@@ -841,6 +857,8 @@
       return words.filter((w) => DRUG_SALT_WORDS.has(w)).length;
     };
     const keepMark = (n) => /\*$|\(generic\)/i.test(String(n || ""));
+    if (AGENT_MED_SPELLINGS[agentMedHead(a)] && !AGENT_MED_SPELLINGS[agentMedHead(b)]) return b;
+    if (AGENT_MED_SPELLINGS[agentMedHead(b)] && !AGENT_MED_SPELLINGS[agentMedHead(a)]) return a;
     if (keepMark(a) !== keepMark(b)) return keepMark(a) ? a : b;
     const na = noisy(a);
     const nb = noisy(b);

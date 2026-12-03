@@ -229,8 +229,10 @@ describe('grid: dentist cells, counts and ranking', () => {
     const all = ['Humana Gold Plus (H1036-054C)', 'Doctors DrMax-Dade (H4140-022)'];
     const meds = [md('Alix Salvant', all), { ...md('Ignacio Rua', all), npi: '1235132549' }, { ...md('Martin Madorsky', all), npi: '1477526671' }];
     const mustKeep = (docs) => (N.selectComparison(docs, 'ZIP 33186.', {}).questions || []).some((q) => /No single plan has all/i.test(q));
-    // Control: a 4th medical doctor on no plan does trigger the question …
-    assert.equal(mustKeep([...meds, { ...md('Robert Puig', []), npi: '1568433308' }]), true);
+    // Control: a 4th medical doctor actually ❌ Out does trigger the question …
+    assert.equal(mustKeep([...meds, { ...md('Robert Puig', []), npi: '1568433308', outOfNetworkPlans: all }]), true);
+    // ❔-only gaps (no plan has everyone In, but nobody is ❌) do not.
+    assert.equal(mustKeep([...meds, { ...md('Robert Puig', []), npi: '1568433308' }]), false);
     // … a dentist (whatever the dental cells say) does not.
     assert.equal(mustKeep([...meds, dentist({ 'humana:3171': { status: 'out' } })]), false);
     assert.equal(mustKeep([...meds, dentist({})]), false);

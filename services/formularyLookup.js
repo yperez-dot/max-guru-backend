@@ -2472,10 +2472,20 @@ async function lookupFormulary(
         else if (mpf.reason) reasons.push(mpf.reason);
       }
 
+      // Insulin (Toujeo etc.): medicare.gov "not covered" on a device NDC must not block the
+      // carrier book (Solis PDF / Doctors consumer PDF). If that book lists it, price it (IRA $35).
+      // Non-insulin "not covered" still never reaches the book (acyclovir 200 mg capsule).
+      const insulinAsk = /\b(?:insulin|toujeo|lantus|basaglar|tresiba|levemir|humalog|novolog|fiasp|apidra|admelog|soliqua|xultophy|glargine|lispro|aspart|detemir|degludec)\b/i.test(`${rawQuery} ${resolvedName}`);
+      let heldMpfInsulinMiss = null;
+      if (insulinAsk && hit && hit.verified && hit.coverage === 'not_covered' && /medicare/i.test(String(hit.source || ''))) {
+        heldMpfInsulinMiss = hit;
+        hit = null;
+      }
+
       // Solis: medicare.gov could not confirm (not confirmed / form not found). The book's row for
       // the asked product answers tier + PA / ST / QL — form-aware, so an ointment ask only ever
       // takes an ointment row (acyclovir oint 5%: T4 · PA · QL 30 grams/30 days). A medicare.gov
-      // "not covered" is a verified hit and never reaches here.
+      // "not covered" is a verified hit and never reaches here (insulin PDF retry above excepted).
       if ((!hit || !hit.verified) && isSolisPlan(id)) {
         const r = solisRestrictions({ drugName: rawQuery, strength: askedStrengths.length ? rawQuery : null }, id, y);
         if (r) {
@@ -2513,6 +2523,8 @@ async function lookupFormulary(
           reasons.push(consumer.reason);
         }
       }
+
+      if ((!hit || !hit.verified) && heldMpfInsulinMiss) hit = heldMpfInsulinMiss;
 
       const displayId = displayPlanId(id);
       if (hit && hit.verified) {

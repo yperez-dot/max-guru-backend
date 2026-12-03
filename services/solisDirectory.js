@@ -147,7 +147,13 @@ function samePerson(entry, { first, middle, last }) {
   // "DE ARRIBA" in the directory, "Dearriba" in NPPES (or the reverse): same surname letters (doctor-name.js).
   const { surnameKey } = require('../artifacts/doctor-name.js');
   const sameLetters = surnameKey(entry.last) && surnameKey(entry.last) === surnameKey(last);
-  const surnameOk = sameLetters || eLast.every((w) => hers.has(w)) || dLast.every((w) => eLast.includes(w));
+  const lastClose = (a, b) => {
+    if (a === b || a.includes(b) || b.includes(a)) return true;
+    try { return require('./npiRegistry').spellingDistance(a, b) <= 1; } catch (_) { return false; }
+  };
+  const surnameOk = sameLetters
+    || eLast.every((w) => hers.has(w) || [...hers].some((h) => lastClose(w, h)))
+    || dLast.every((w) => eLast.includes(w) || eLast.some((e) => lastClose(w, e)));
   if (!surnameOk) return false;
   const eFirst = words(entry.first)[0];
   const firsts = [words(first)[0], words(middle)[0]].filter(Boolean);
