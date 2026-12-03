@@ -1414,6 +1414,10 @@
   function isInsulinDrug(name) {
     return INSULIN_RE.test(String(name || ""));
   }
+  /** Carrier book / Sunfire actually answered not covered — not a medicare.gov insulin miss. */
+  function insulinBookVerified(source) {
+    return /doctors_formulary|solis|healthsun|^sunfire$/i.test(String(source || ""));
+  }
   function capInsulinCost(cost) {
     const m = String(cost || "").match(/\$\s*(\d+(?:\.\d+)?)/);
     if (!m) return cost;
@@ -1431,7 +1435,7 @@
     if (status.strengthNote || status.tierScope === "drug_level") return "Confirm";
     const insulin = isInsulinDrug((opts && opts.drugName) || status.drugName || status.query || "");
     if (status.coverage === "not_covered") {
-      if (insulin && !/^sunfire$/i.test(String(status.source || ""))) return "⚠️ confirm in Sunfire";
+      if (insulin && !insulinBookVerified(status.source)) return "⚠️ confirm in Sunfire";
       return "Not covered";
     }
     if (!status.tier) return "Confirm";
@@ -4024,6 +4028,7 @@
     normalizeDrugs,
     formatMedCell,
     isInsulinDrug,
+    insulinBookVerified,
     capInsulinCost,
     formatMedCost,
     formatDrugCell,

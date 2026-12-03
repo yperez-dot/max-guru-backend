@@ -18,6 +18,7 @@ const {
   extractMedicareGovCost,
   costShareFromKnowledge,
   costShareFromPlanObject,
+  insulinCostShareFromPlanDocs,
   lookupFormulary,
   formatFormularyText,
   toExportDrug,
@@ -472,6 +473,75 @@ describe('Doctors consumer formulary after medicare.gov misses 2027 H4140', () =
       urls.some((u) => /doctorshcp\.com|2027_FORMULARY/i.test(u)),
       false
     );
+  });
+});
+
+describe('Paredes Toujeo cells: Solis EOC $0, Doctors book not covered', () => {
+  it('H0982-022 T3 insulin is $0 from the 2027 EOC (not the IRA $35 cap)', () => {
+    const share = insulinCostShareFromPlanDocs('H0982-022', 2027, 3);
+    assert.ok(share);
+    assert.equal(share.value, '$0');
+    assert.equal(share.source, 'solis_eoc');
+    assert.equal(share.page, 116);
+    assert.match(share.document, /Evidence of Coverage/i);
+    assert.equal(costShareFromKnowledge('H0982-022', 2027, 3).value, '$0');
+    assert.equal(insulinCostShareFromPlanDocs('H0982-007', 2027, 3), null);
+  });
+
+  it('medicare.gov not_covered + Doctors book miss → verified not_covered, not ⚠️', async () => {
+    resetDoctorsFormularyCache();
+    const prev = process.env.SUNFIRE_JWT;
+    delete process.env.SUNFIRE_JWT;
+    const bundled = require('fs').readFileSync(require('path').join(__dirname, '..', 'data', 'doctors-formulary-2027.txt'), 'utf8');
+    const fetchImpl = async (url, options = {}) => {
+      const u = String(url);
+      if (u.includes('2027_FORMULARY.pdf')) {
+        return { ok: true, status: 200, text: async () => bundled };
+      }
+      if (u.includes('/drugs/cost')) {
+        const body = JSON.parse(options.body || '{}');
+        const ndcs = (body.prescriptions || []).map((x) => x.ndc);
+        return jsonRes({
+          plans: (body.plans || []).map((plan) => ({
+            plan,
+            costs: [{ drug_costs: ndcs.map((n) => ({ ndc: n, tier: null, covered: false, coverage_reason: 'NOT_IN_FORMULARY' })) }],
+            restrictions: [],
+            excluded_drugs: [],
+          })),
+        });
+      }
+      if (u.includes('/rxcui.json')) return jsonRes({ idGroup: { rxnormId: ['261242'] } });
+      if (u.includes('/approximateTerm.json')) return jsonRes({ approximateGroup: {} });
+      if (u.includes('/drugs/autocomplete')) return jsonRes({ drugs: [{ rxcui: '261242', name: 'toujeo' }] });
+      if (/\/rxcui\/\d+\/related\.json/.test(u)) {
+        return jsonRes({ relatedGroup: { conceptGroup: [{ tty: 'SCD', conceptProperties: [{ rxcui: '847232', name: 'insulin glargine 300 UNT/ML Pen Injector', tty: 'SCD' }] }] } });
+      }
+      if (/\/rxcui\/\d+\/ndcs\.json/.test(u)) return jsonRes({ ndcGroup: { ndcList: { ndc: ['00088221905'] } } });
+      if (u.includes('/ndcproperties.json')) {
+        return jsonRes({ ndcPropertyList: { ndcProperty: [{ propertyConceptList: { propertyConcept: [{ propName: 'LABEL_TYPE', propValue: 'HUMAN PRESCRIPTION DRUG' }] } }] } });
+      }
+      if (u.includes('/ndcstatus.json')) return jsonRes({ ndcStatus: { conceptName: 'insulin glargine 300 UNT/ML Pen Injector' } });
+      return jsonRes({ message: 'nope' }, 404);
+    };
+    const result = await lookupFormulary(
+      { drugName: 'Toujeo SoloStar', planIds: ['H4140-022', 'H0982-022'], year: 2027 },
+      fetchImpl
+    );
+    if (prev == null) delete process.env.SUNFIRE_JWT;
+    else process.env.SUNFIRE_JWT = prev;
+
+    const doctors = result.byPlanId['H4140-022'];
+    assert.ok(doctors, 'Doctors row');
+    assert.equal(doctors.verified, true);
+    assert.equal(doctors.coverage, 'not_covered');
+    assert.equal(doctors.source, 'doctors_formulary_pdf');
+
+    const solis = result.byPlanId['H0982-022'];
+    assert.ok(solis, 'Solis row');
+    assert.equal(solis.coverage, 'covered');
+    assert.equal(Number(solis.tier), 3);
+    assert.equal(solis.costShare, '$0');
+    assert.equal(solis.costShareSource, 'solis_eoc');
   });
 });
 

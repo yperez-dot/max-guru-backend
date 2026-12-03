@@ -23,7 +23,8 @@
  *   formularyPlanId?: string        // mapped 2027 PBP when remapped
  *   note?: string
  *
- * Never invent a tier. If the public document does not yield a parsed row,
+ * Never invent a tier. If the public document was parsed and the asked name
+ * is not in it, return verified not_covered. If the fetch/parse failed,
  * return verified:false.
  *
  * Implemented: Doctors HealthCare Plans (H4140) 2027 formulary PDF.

@@ -8,7 +8,10 @@
  *
  * WordPress/CDN 404s Node/undici (same class of bot wall as medicare.gov).
  * Fetch with curl → Python urllib, write bytes to a temp file, then
- * pdftotext -layout (poppler). Do not invent tiers.
+ * pdftotext -layout (poppler). Live 403 falls back to the bundled extract
+ * data/doctors-formulary-2027.txt (pypdf text of the 10/05/2026 PDF).
+ * Do not invent tiers. A parsed book with no row for the asked name, and
+ * that name not in the PDF text, is verified not_covered — not ⚠️.
  *
  * 2027 PBP remap (https://www.doctorshcp.com/2027-plan-changes/):
  *   H4140-001 DrMax        → H4140-022 DrMax-Dade     (001 ends 2026-12-31)
@@ -34,6 +37,8 @@ const PLAN_YEAR = 2027;
 const DOCTORS_2027_FORMULARY_PDF = 'https://www.doctorshcp.com/wp-content/uploads/2027_FORMULARY.pdf';
 const DOCTORS_2027_DRUGLIST_PAGE = 'https://www.doctorshcp.com/2027druglist/';
 const DOCTORS_2027_ST_CRITERIA_PDF = 'https://www.doctorshcp.com/wp-content/uploads/ST_2027.pdf';
+const BUNDLED_FORMULARY_TEXT = path.join(__dirname, '..', 'data', 'doctors-formulary-2027.txt');
+const FORMULARY_AS_OF = '10/05/2026';
 
 /** Old 2026 PBPs → 2027 successors. Lookups accept both sides. */
 const PBP_REMAP_2027 = {
@@ -101,6 +106,7 @@ except Exception as e:
 
 let _cache = null;
 let _inflight = null;
+let _bundled = undefined;
 
 function resetDoctorsFormularyCache() {
   _cache = null;
@@ -557,6 +563,56 @@ function matchDrugRow(rows, query) {
   return bestScore >= 40 ? best : null;
 }
 
+/** Device / insulin form words that also appear on other brands (Lantus SoloStar). */
+const FORMULARY_SKIP_TOKENS =
+  /^(solostar|kwikpen|flextouch|penfill|pen|injector|insulin|subcutaneous|solution|suspension|cartridge|u100|u200|u300|units?|ml)$/i;
+
+function distinctiveDrugTokens(query) {
+  return normalizeDrugName(query)
+    .split(' ')
+    .filter((t) => t.length >= 5 && !FORMULARY_SKIP_TOKENS.test(t));
+}
+
+/** true = name is in the book text; false = definitely absent; null = too vague to decide. */
+function formularyTextHasDrug(text, query) {
+  const tokens = distinctiveDrugTokens(query);
+  if (!tokens.length) return null;
+  const hay = normalizeDrugName(text);
+  return tokens.some((t) => hay.includes(t));
+}
+
+function loadBundledDoctorsFormulary() {
+  if (_bundled !== undefined) return _bundled && _bundled.ok ? _bundled : null;
+  try {
+    const text = fs.readFileSync(BUNDLED_FORMULARY_TEXT, 'utf8');
+    const rows = parseDoctorsFormularyText(text);
+    if (!rows.length || !/LANTUS/i.test(text)) {
+      _bundled = { ok: false };
+      return null;
+    }
+    _bundled = {
+      ok: true,
+      rows,
+      error: null,
+      year: PLAN_YEAR,
+      text,
+      bundled: true,
+      asOf: FORMULARY_AS_OF,
+    };
+    return _bundled;
+  } catch (_) {
+    _bundled = { ok: false };
+    return null;
+  }
+}
+
+function bundledFallback(fetchImpl, year) {
+  if (fetchImpl && fetchImpl !== fetch) return null;
+  const bundled = loadBundledDoctorsFormulary();
+  if (!bundled) return null;
+  return { ...bundled, year: Number(year) || PLAN_YEAR };
+}
+
 async function loadDoctorsFormularyIndex(fetchImpl, year = PLAN_YEAR) {
   if (Number(year) !== PLAN_YEAR) {
     return { ok: false, rows: [], error: 'doctors_formulary_year_unsupported' };
@@ -567,27 +623,31 @@ async function loadDoctorsFormularyIndex(fetchImpl, year = PLAN_YEAR) {
   if (_inflight) return _inflight;
 
   _inflight = (async () => {
+    const fail = (error) => {
+      const bundled = bundledFallback(fetchImpl, year);
+      if (bundled) {
+        _cache = bundled;
+        return _cache;
+      }
+      return { ok: false, rows: [], error, year: Number(year) };
+    };
     const fetched = await fetchDoctorsFormularyBytes(DOCTORS_2027_FORMULARY_PDF, fetchImpl);
     if (!fetched || !fetched.buf || !fetched.buf.length) {
-      return { ok: false, rows: [], error: fetched?.error || 'doctors_formulary_http_0', year: Number(year) };
+      return fail(fetched?.error || 'doctors_formulary_http_0');
     }
     if (!fetched.ok && !isPdfMagic(fetched.buf) && !looksLikeFormularyText(fetched.buf.toString('utf8'))) {
-      return {
-        ok: false,
-        rows: [],
-        error:
-          fetched.error ||
-          (fetched.status ? `doctors_formulary_http_${fetched.status}` : 'doctors_formulary_http_0'),
-        year: Number(year),
-      };
+      return fail(
+        fetched.error ||
+          (fetched.status ? `doctors_formulary_http_${fetched.status}` : 'doctors_formulary_http_0')
+      );
     }
     const extracted = await extractPdfText(fetched.buf);
     if (!extracted.ok || !extracted.text) {
-      return { ok: false, rows: [], error: extracted.error || 'doctors_formulary_extract_failed', year: Number(year) };
+      return fail(extracted.error || 'doctors_formulary_extract_failed');
     }
     const rows = parseDoctorsFormularyText(extracted.text);
     if (!rows.length) {
-      return { ok: false, rows: [], error: 'doctors_formulary_parse_empty', year: Number(year) };
+      return fail('doctors_formulary_parse_empty');
     }
     _cache = { ok: true, rows, error: null, year: Number(year), text: extracted.text };
     return _cache;
@@ -614,6 +674,21 @@ async function lookupDoctorsFormulary(
   }
   const row = matchDrugRow(index.rows, drugName);
   if (!row) {
+    const inBook = formularyTextHasDrug(index.text || '', drugName);
+    if (inBook === false) {
+      return {
+        verified: true,
+        coverage: 'not_covered',
+        tier: null,
+        source: SOURCE_PDF,
+        formularyPlanId: mapped,
+        asOf: index.asOf || FORMULARY_AS_OF,
+        bundled: Boolean(index.bundled),
+        note:
+          `2027 Doctors HealthCare Plans formulary (H4140_DRUGLIST2027_C, updated ${index.asOf || FORMULARY_AS_OF}): ` +
+          'this drug is not on the list or in the index. Not inventing a tier.',
+      };
+    }
     return {
       verified: false,
       reason: 'doctors_formulary_no_row',
@@ -654,9 +729,14 @@ module.exports = {
   matchDrugRow,
   flagsFromLimits,
   normalizeDrugName,
+  distinctiveDrugTokens,
+  formularyTextHasDrug,
+  loadBundledDoctorsFormulary,
   lookupDoctorsFormulary,
   loadDoctorsFormularyIndex,
   resetDoctorsFormularyCache,
   fetchDoctorsFormularyBytes,
   extractPdfText,
+  BUNDLED_FORMULARY_TEXT,
+  FORMULARY_AS_OF,
 };
