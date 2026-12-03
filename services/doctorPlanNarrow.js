@@ -1204,7 +1204,23 @@ function comparisonAskText(messages, baseText) {
         if (seenSub.has(key)) continue;
         seenSub.add(key);
         lines.push(`Med substitution: ${from} => ${to}.`);
+        seed.forEach((x, k) => {
+          if (LW.medHead(x) === LW.medHead(from) || (typeof LW.medBrandRelated === 'function' && LW.medBrandRelated(x, from))) seed[k] = to;
+        });
         if (!seed.some((x) => LW.medHead(x) === LW.medHead(to))) seed.push(to);
+      }
+      const adds = typeof LW.medAddsIn === 'function' ? LW.medAddsIn(tUser) : [];
+      for (const add of adds) {
+        const relatedAt = seed.findIndex((x) => LW.medHead(x) === LW.medHead(add) || (typeof LW.medBrandRelated === 'function' && LW.medBrandRelated(x, add)));
+        if (relatedAt >= 0) {
+          const next = typeof LW.withInheritedStrength === 'function' ? LW.withInheritedStrength(seed[relatedAt], add) : add;
+          if (seed[relatedAt] !== next) lines.push(`Med substitution: ${seed[relatedAt]} => ${next}.`);
+          seed[relatedAt] = next;
+          continue;
+        }
+        const inherit = seed.find((x) => typeof LW.medBrandRelated === 'function' && LW.medBrandRelated(x, add));
+        const labeled = inherit && typeof LW.withInheritedStrength === 'function' ? LW.withInheritedStrength(inherit, add) : add;
+        seed.push(labeled);
       }
     }
   }
@@ -1463,7 +1479,10 @@ function comparisonFollowUpRaw(messages) {
   const rejected = R.carriersRejected(latest);
   const wantsOther = !R.isExclusivePlanSet(latest) && !LW.isComparisonRemoval(latest) && (rejected.length > 0 || R.wantsOtherCarrier(latest));
   if (wantsOther) reasons.push(`another carrier${rejected.length ? ` (not ${rejected.join(', ')})` : ''}`);
-  if (WANTS_ALTERNATIVES_RE.test(latest)) {
+  if (WANTS_ALTERNATIVES_RE.test(latest) && !R.isExclusivePlanSet(latest)
+    && !/\bleave\b[^.\n]{0,160}\b[HR]\d{4}-\d{3}/i.test(latest)
+    && !(typeof LW.medAddsIn === 'function' && LW.medAddsIn(latest).length)
+    && !/\b(?:replace|swap|change)\s+(?:with|wiht|for)\b/i.test(latest)) {
     const wk = workupFacts(msgs.slice(0, lastUserAt + 1));
     if (wk && wk.doctors.length >= 1 && wk.plans.length) {
       reasons.push('alternatives to her saved plan');
@@ -1678,10 +1697,15 @@ function comparisonFollowUpRaw(messages) {
   // (Evelyn Nieves, 2026-10-20: a Meds table with only Mounjaro).
   {
     const wk = workupFacts(msgs.slice(0, lastUserAt + 1));
-    const medsListed = /\b(?:meds?|medications?|medicines?|rx|drugs?|prescriptions?|medicamentos?)\b\s*(?::|-\s)/i.test(latest) && R.medsFromAsk(latest).length > 0;
+    const medsListed = (
+      /\b(?:meds?|medications?|medicines?|rx|drugs?|prescriptions?|medicamentos?)\b\s*(?::|-\s)/i.test(latest)
+      || (typeof LW.medAddsIn === 'function' && LW.medAddsIn(latest).length > 0)
+    ) && R.medsFromAsk(latest).length > 0;
     const wkMeds = wk ? R.medsFromAsk(messageText(msgs.slice(0, lastUserAt + 1).find((m) => m && m.role === 'user' && /structured facts only/i.test(messageText(m))) || { content: '' })) : [];
     const prevAText = prevAssistant ? messageText(prevAssistant) : '';
     const medCorrected = LW.medSubstitutionsIn(latest, wkMeds).length > 0
+      || (typeof LW.medAddsIn === 'function' && LW.medAddsIn(latest).length > 0)
+      || LW.medRemovalsIn(latest, wkMeds).length > 0
       || LW.acceptedNameCheckMeds(latest, prevAText, wkMeds).length > 0;
     // A plan add / remove on the saved table ("remove aetna and add … H1036-121"): the same full re-run, so the
     // removal question or "couldn't find" line comes from the server with the new table.
@@ -1695,9 +1719,11 @@ function comparisonFollowUpRaw(messages) {
     const planEdit = !medsListed && wk && wk.plans.length && (LW_planAddSet(latest, msgs.slice(0, lastUserAt + 1)).length > 0 || savedRemoval() || planRemovalAskLines(msgs.slice(0, lastUserAt + 1)).some((l) => /^Plan removal questions:/.test(l)));
     if (wk && wk.doctors.length && wk.plans.length && (medsListed || planEdit || medCorrected)) {
       const picked = applyDoctorResolutions(wk.doctors, threadDoctorResolutions(msgs, lastUserAt), {});
-      const reason = medCorrected
+      const reason = (medCorrected && LW.medSubstitutionsIn(latest, wkMeds).length)
         ? 'med spelling correction — replace the original row'
-        : (medsListed ? 'meds she listed — full table with every saved doctor and plan' : 'plan edit on her saved table — every saved doctor and med');
+        : ((typeof LW.medAddsIn === 'function' && LW.medAddsIn(latest).length) || medsListed
+          ? 'meds she listed — full table with every saved doctor and plan'
+          : 'plan edit on her saved table — every saved doctor and med');
       return { reason, doctors: picked.doctors, zip: wk.zip || newestZip(msgs.slice(0, lastUserAt + 1)), ...(Object.keys(picked.npis).length ? { npis: picked.npis } : {}) };
     }
   }
@@ -4578,6 +4604,15 @@ function noteFitsGrid(line, rendered) {
   // Finished / timed-out counts come from the server ⏱ line, never the model's own tally
   // ("3 of 10 finished" disagreed with the table — Maritza Paredes, 2026-12-02).
   if (/\b\d+\s+of\s+\d+\b/.test(t) && /\b(?:finished|done|complete|completed|timed?\s*out|ran out of time)\b/i.test(t)) return false;
+  // Never mention a lookup strength that is not on the Meds table ("Mounjaro … 2.5 mg" with no Mounjaro row —
+  // Maritza Paredes / Yahoska, 2026-12-03).
+  const assumed = t.match(/\b\d+(?:\.\d+)?\s*mg(?:\s*\/\s*\d+(?:\.\d+)?\s*mL)?/gi) || [];
+  if (assumed.length && /\b(?:came back|assumed|starting|result(?:ed)?|looked up|lookup|strength)\b/i.test(t)) {
+    const medsBlock = /\*\*Meds\*\*/.test(grid) ? grid.slice(grid.indexOf('**Meds**')) : '';
+    const compact = medsBlock.toLowerCase().replace(/\s+/g, '');
+    if (!medsBlock || assumed.some((s) => !compact.includes(s.toLowerCase().replace(/\s+/g, '')))) return false;
+  }
+  if (/\bmounjaro\b/i.test(t) && !/mounjaro/i.test(/\*\*Meds\*\*/.test(grid) ? grid.slice(grid.indexOf('**Meds**')) : '')) return false;
   if (/\b(?:only\s+)?\d+\s+(?:meds?|drugs?|lookups?|cells?)\s+(?:finished|timed?\s*out|completed|done)\b/i.test(t)) return false;
   // Re-asking her to confirm a doctor the server did not flag.
   if (/\b(?:confirm|is (?:this|that) (?:the )?(?:right|correct)|correct (?:match|doctor|provider|npi)|right (?:doctor|provider|match))\b/i.test(t)

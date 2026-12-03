@@ -81,7 +81,12 @@ function workupFacts(msgs) {
         : /^C-SNP:\s*not sure/im.test(t) ? 'unsure'
         : /^No C-SNP qualifying condition/m.test(t) ? 'none' : 'unknown',
     };
-    return { doctors, plans, zip, current, npis, intakeLines, showQl, eligibility };
+    const medsBlock = (t.match(/^Medications \(tiers[^\n]*:\s*\n((?:\s*[-•*][^\n]*(?:\n|$))+)/m) || [])[1] || '';
+    const meds = medsBlock.split('\n').map((line) => {
+      const name = line.replace(/^\s*[-•*]\s*/, '').split(/:\s/)[0].trim();
+      return name;
+    }).filter(Boolean);
+    return { doctors, plans, zip, current, npis, intakeLines, showQl, eligibility, meds };
   }
   return null;
 }
@@ -527,10 +532,16 @@ function planRemovals(text, plans, currentIds = [], opts = {}) {
     if (skipWords.some((w) => {
       if (!w) return false;
       if (low.includes(w) || w.includes(low)) return true;
+      const head = medHead(w);
+      if (head && head.length >= 4 && (low.includes(head) || medBrandRelated(w, target))) return true;
       const a = firstLastName(w);
       const b = firstLastName(target);
       return Boolean(a && b && a.first === b.first && a.last === b.last);
     })) return;
+    // "Remove tirzepatide auto-injector [zepbound] 20 mg" is a med drop, never a missing plan
+    // (Maritza Paredes / Yahoska, 2026-12-03: the same names were both removed from Meds and
+    // reported as "Couldn't find … nothing removed").
+    if (looksLikeMedRemovalTarget(target)) return;
     const ids = [...target.matchAll(/\b([HR]\d{4}-\d{1,3})/gi)].map((x) => x[1].toUpperCase().replace(/-(\d{1,3})$/, (m, d) => `-${d.padStart(3, '0')}`));
     if (ids.length) {
       for (const id of ids) {
@@ -638,8 +649,11 @@ function planRemovalLines(rm, plans = []) {
       : `"${c.target}" could be ${c.plans.map(label).join(' or ')} — which one should I remove?`);
   }
   if ((rm.unmatched || []).length && !(rm.remove || []).length && !(rm.confirm || []).length) {
-    const u = joinEnglishList((rm.unmatched || []).map((x) => `"${x}"`));
-    bits.push(`Couldn't find ${u} in the table${plans.length ? ` (${plans.map((p) => p.planId).join(', ')})` : ''} — nothing removed.`);
+    const leftover = (rm.unmatched || []).filter((x) => !looksLikeMedRemovalTarget(x));
+    if (leftover.length) {
+      const u = joinEnglishList(leftover.map((x) => `"${x}"`));
+      bits.push(`Couldn't find ${u} in the table${plans.length ? ` (${plans.map((p) => p.planId).join(', ')})` : ''} — nothing removed.`);
+    }
   } else if ((rm.unmatched || []).length && (rm.remove || []).length) {
     const u = joinEnglishList((rm.unmatched || []).map((x) => `"${x}"`));
     bits.push(`Couldn't match ${u}.`);
@@ -1010,6 +1024,130 @@ function medHead(name) {
   return String(name || '').toLowerCase().replace(/[^a-z0-9\s/-]/g, ' ').trim().split(/[\s/-]+/).find((w) => /^[a-z]{3,}$/.test(w)) || '';
 }
 
+// Brand she types ↔ the drug on the row. Display stays the brand; lookup uses that brand product.
+const MED_BRAND_TO_GENERIC = {
+  mounjaro: ['tirzepatide'],
+  zepbound: ['tirzepatide'],
+  vascepa: ['icosapent', 'icosapentethyl'],
+};
+const MED_KEY_SKIP = new Set(['autoinjector', 'injector', 'capsule', 'tablet', 'oral', 'pen', 'injection', 'ethyl', 'sodium', 'calcium', 'hcl']);
+function medAliasKeys(name) {
+  const keys = new Set();
+  const head = medHead(name);
+  if (head) keys.add(head.replace(/[^a-z0-9]/g, ''));
+  try {
+    const p = require('./drugNames').medNameParts(name);
+    for (const ing of p.ingredients || []) {
+      for (const w of String(ing).toLowerCase().split(/[^a-z0-9]+/)) {
+        if (w.length >= 4 && !MED_KEY_SKIP.has(w)) keys.add(w);
+      }
+    }
+  } catch (_) { /* local tokens only */ }
+  const out = new Set();
+  for (const k of keys) {
+    if (!k) continue;
+    out.add(k);
+    for (const [brand, gens] of Object.entries(MED_BRAND_TO_GENERIC)) {
+      if (k === brand || gens.includes(k)) {
+        out.add(brand);
+        gens.forEach((g) => out.add(g));
+      }
+    }
+  }
+  return out;
+}
+function medBrandRelated(a, b) {
+  const A = medAliasKeys(a);
+  const B = medAliasKeys(b);
+  for (const k of A) if (B.has(k)) return true;
+  return false;
+}
+function looksLikeMedRemovalTarget(target) {
+  const t = String(target || '');
+  if (!t || /\b[HR]\d{4}-\d{3}/i.test(t)) return false;
+  if (/\d+(?:\.\d+)?\s*(?:mg|mcg|ml)\b/i.test(t)) return true;
+  if (/\b(?:tab(?:let)?s?|cap(?:sule)?s?|auto-?injectors?|pens?|injections?|ointments?|creams?|patches?)\b/i.test(t)) return true;
+  const head = medHead(t);
+  if (head && (MED_BRAND_TO_GENERIC[head] || Object.values(MED_BRAND_TO_GENERIC).some((g) => g.includes(head)))) return true;
+  return false;
+}
+const REPLACE_WITH_RE = '(?:with|wiht|wih|whit|wht|for)';
+function hasStrengthToken(s) {
+  return /\d+(?:\.\d+)?\s*(?:mg|mcg|ml|%|units?)\b/i.test(String(s || ''));
+}
+function titleMed(s) {
+  return String(s || '').replace(/\s+/g, ' ').trim().replace(/^[a-z]/, (c) => c.toUpperCase());
+}
+/** Pull "10 mg/0.5 mL" or "500 mg" from a pharmacy-label row so a brand with no strength keeps the dose. */
+function strengthPhraseFrom(name) {
+  let raw = '';
+  try {
+    raw = String((require('./drugNames').medNameParts(name) || {}).strength || '').trim();
+  } catch (_) { raw = ''; }
+  if (!raw) {
+    const m = String(name || '').match(/(\d+(?:\.\d+)?)\s*(mg|mcg|ml|%)(?:\s*\/\s*(ml|mg))?/i);
+    return m ? `${m[1]} ${m[2].toLowerCase()}${m[3] ? `/${m[3].toLowerCase()}` : ''}` : '';
+  }
+  const conc = raw.match(/(\d+(?:\.\d+)?)\s*mg\s*\/\s*ml/i);
+  const vol = raw.match(/(\d+(?:\.\d+)?)\s*ml(?!\s*\/)/i);
+  if (conc && vol) {
+    const mg = Number(conc[1]) * Number(vol[1]);
+    const pretty = Number.isInteger(mg) ? String(mg) : String(Number(mg.toPrecision(6)));
+    return `${pretty} mg/${vol[1]} mL`;
+  }
+  const mg = raw.match(/(\d+(?:\.\d+)?)\s*mg\b/i);
+  if (mg) return `${mg[1]} mg`;
+  return raw.replace(/\s+/g, ' ');
+}
+function withInheritedStrength(fromName, toName) {
+  const to = titleMed(tidyMedReplacement(toName));
+  if (!to) return to;
+  if (hasStrengthToken(to)) return to;
+  const phrase = strengthPhraseFrom(fromName);
+  return phrase ? `${to} ${phrase}` : to;
+}
+function looksLikeMedName(s) {
+  const t = String(s || '').trim();
+  if (!t || t.length < 3 || t.length > 50) return false;
+  const head = medHead(t);
+  if (head && (MED_BRAND_TO_GENERIC[head] || Object.values(MED_BRAND_TO_GENERIC).some((g) => g.includes(head)))) return true;
+  if (R.isPlanOrCarrierName && R.isPlanOrCarrierName(t)) return false;
+  return /^[A-Za-z][A-Za-z0-9'’-]*(?:\s+[A-Za-z0-9.%/'’-]+){0,4}$/.test(t)
+    && !/^(?:no|none|not|the|a|an|plan|plans|all|any|other|grid|table|column|humana|devoted|uhc|aetna|doctors?|solis|careplus|wellcare|healthsun)$/i.test(t);
+}
+/** "add Vascepa and Mounjaro" — always a row, never a plan/doctor add. */
+function medAddsIn(text) {
+  const out = [];
+  const t = String(text || '');
+  const re = /(?<!\b(?:do\s+not|don't|dont|never|not)\s+)\b(?:add|include|plus|put)\s+(?:in\s+)?([^.;\n]+?)(?=\s+(?:and\s+)?(?:drop|remove|delete|leave|keep|also\s+check|from\b|off\b|then\b)|[.;\n]|$)/gi;
+  for (const m of t.matchAll(re)) {
+    const seg = m[1];
+    if (/\b[HR]\d{4}-\d{3}/i.test(seg)) continue;
+    if (/\b(?:dr|dra|doctor|doctora)\b/i.test(seg)) continue;
+    if (/\b(?:grid|table|columns?|comparison|carrier|plans?)\b/i.test(seg)) continue;
+    for (const item of R.splitMedList(seg)) {
+      const s = tidyMedReplacement(item);
+      if (!s || !looksLikeMedName(s)) continue;
+      if (R.INSTRUCTION_WORD_RE && R.INSTRUCTION_WORD_RE.test(s)) continue;
+      if (!out.some((x) => medHead(x) === medHead(s))) out.push(titleMed(s));
+    }
+  }
+  return out;
+}
+function replaceWithTargets(text) {
+  const out = [];
+  const re = new RegExp(String.raw`\b(?:replace|change|swap)\s+(?:(?:the|them|it|these|those)\s+)?${REPLACE_WITH_RE}\s+(.+?)(?=[.;\n]|$)`, 'gi');
+  for (const m of String(text || '').matchAll(re)) {
+    for (const item of R.splitMedList(m[1])) {
+      const s = tidyMedReplacement(item);
+      if (s && !isDoseOnly(s) && !looksLikePersonReplacement(s) && !/\b[HR]\d{4}-\d{3}/i.test(s) && looksLikeMedName(s)) {
+        if (!out.some((x) => medHead(x) === medHead(s))) out.push(s);
+      }
+    }
+  }
+  return out;
+}
+
 function lev(a, b) {
   const x = String(a || '');
   const y = String(b || '');
@@ -1058,6 +1196,8 @@ function findKnownMed(knownMeds, fromToken) {
   const head = medHead(fromToken);
   const exact = list.filter((m) => medHead(m) === head || R.sameDrug(m, fromToken));
   if (exact.length) return exact[0];
+  const brand = list.filter((m) => medBrandRelated(m, fromToken));
+  if (brand.length === 1) return brand[0];
   const typo = list.filter((m) => medTypoAlias(m, fromToken));
   return typo.length === 1 ? typo[0] : null;
 }
@@ -1069,19 +1209,37 @@ function findKnownMed(knownMeds, fromToken) {
 function medSubstitutionsIn(text, knownMeds) {
   const out = [];
   const add = (from0, to0) => {
-    const to = tidyMedReplacement(to0);
     const fromTok = String(from0 || '').trim();
-    if (!fromTok || !to || isDoseOnly(to) || looksLikePersonReplacement(to)) return;
+    if (!fromTok) return;
     const known = findKnownMed(knownMeds, fromTok);
     if (!known) return;
+    const to = withInheritedStrength(known, tidyMedReplacement(to0));
+    if (!to || isDoseOnly(to) || looksLikePersonReplacement(to)) return;
     if (R.sameDrug(known, to) && medHead(known) === medHead(to)) return;
     if (out.some(([f]) => medHead(f) === medHead(known))) return;
     out.push([known, to]);
   };
   const t = String(text || '');
   for (const m of t.matchAll(/^Med substitution:\s*(.+?)\s*=>\s*(.+?)\.\s*$/gim)) add(m[1], m[2]);
-  for (const m of t.matchAll(/\b(?:replace|change|swap|correct)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9-]{2,})(?:\s+tab(?:let)?s?|\s+cap(?:sule)?s?)?(?:\s+\d+(?:\.\d+)?\s*mg)?\s+(?:with|to|by)\s+(.+?)(?=[.;\n]|$)/gi)) {
-    add(m[1], m[2]);
+  const replaceTokenRe = new RegExp(String.raw`\b(?:replace|change|swap|correct)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9-]{2,})(?:\s+tab(?:let)?s?|\s+cap(?:sule)?s?)?(?:\s+\d+(?:\.\d+)?\s*mg)?\s+${REPLACE_WITH_RE}\s+(.+?)(?=[.;\n]|$)`, 'gi');
+  for (const m of t.matchAll(replaceTokenRe)) {
+    if (/^(?:with|wiht|wih|whit|wht|for|to|by)$/i.test(m[1])) continue;
+    add(m[1], withInheritedStrength(findKnownMed(knownMeds, m[1]) || m[1], m[2]));
+  }
+  // "Remove X and Y. Replace wiht Mounjaro and Vascepa" — no FROM token; pair by brand then order.
+  const withTargets = replaceWithTargets(t);
+  if (withTargets.length) {
+    const removed = medRemovalsIn(t, knownMeds);
+    const used = new Set();
+    const takeFrom = (to) => {
+      const pool = removed.length ? removed : knownMeds;
+      let idx = pool.findIndex((m, i) => !used.has(i) && medBrandRelated(m, to));
+      if (idx < 0 && removed.length) idx = pool.findIndex((m, i) => !used.has(i));
+      if (idx < 0) return;
+      used.add(idx);
+      add(pool[idx], withInheritedStrength(pool[idx], to));
+    };
+    withTargets.forEach(takeFrom);
   }
   for (const part of t.split(/[;\n]/)) {
     const line = part.replace(/^\s*(?:yes|yep|yeah|correct|ok(?:ay)?)[\s.,!:;-]*/i, '').trim();
@@ -1129,30 +1287,55 @@ function applyMedSubstitutions(text, meds, assistantText) {
   const list = (meds || []).map((m) => String(m || '').trim()).filter(Boolean);
   const subs = [...medSubstitutionsIn(text, list), ...acceptedNameCheckMeds(text, assistantText, list)];
   if (!subs.length) return list;
-  const replacedHeads = new Set();
   const mapped = list.map((med) => {
-    const hit = subs.find(([from]) => R.sameDrug(from, med) || medHead(from) === medHead(med) || medTypoAlias(from, med));
+    const hit = subs.find(([from]) => R.sameDrug(from, med) || medHead(from) === medHead(med) || medTypoAlias(from, med) || medBrandRelated(from, med));
     if (!hit) return med;
-    replacedHeads.add(medHead(hit[0]));
     return hit[1];
   });
   const seen = new Set();
   const out = [];
   for (const med of mapped) {
     const h = medHead(med);
-    if (h && seen.has(h)) continue;
-    if (h) seen.add(h);
+    const alias = [...medAliasKeys(med)].sort().join('+');
+    const key = alias || h;
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
     out.push(med);
+  }
+  return out;
+}
+
+function applyMedAdds(current, text, opts = {}) {
+  const adds = medAddsIn(text);
+  if (!adds.length) return current || [];
+  const inheritFrom = opts.inheritFrom || current || [];
+  const out = (current || []).slice();
+  for (const add0 of adds) {
+    const related = out.find((m) => medBrandRelated(m, add0) || R.sameDrug(m, add0) || medHead(m) === medHead(add0))
+      || inheritFrom.find((m) => medBrandRelated(m, add0));
+    const name = related ? withInheritedStrength(related, add0) : titleMed(add0);
+    const idx = out.findIndex((m) => medBrandRelated(m, add0) || R.sameDrug(m, add0) || medHead(m) === medHead(add0));
+    if (idx >= 0) out[idx] = name;
+    else out.push(name);
   }
   return out;
 }
 
 /** Saved meds + the newest message → the med set for the re-run (names normalized, removals applied). */
 function workupMedSet(savedMeds, latestText, assistantText) {
-  const tidy = (x) => R.tidyLongMedName ? R.tidyLongMedName(x) : String(x || '');
-  const meds = (savedMeds || []).map(tidy).filter(Boolean);
-  const gone = medRemovalsIn(latestText, meds);
-  return applyMedSubstitutions(latestText, applyConfirmedDoses(latestText, meds.filter((m) => !gone.includes(m))), assistantText);
+  const meds = (savedMeds || []).map((x) => String(x || '').trim()).filter(Boolean);
+  // "Levothyroxine Sodium is 0.2 mg" confirms a dose. A "Meds: metformin 500mg" list is not that.
+  const dosed = /\b(?:dose\s+is|\bis\s+\d+(?:\.\d+)?\s*(?:mg|mcg|ml|units?|%))\b/i.test(String(latestText || ''))
+    ? applyConfirmedDoses(latestText, meds)
+    : meds;
+  const subs = medSubstitutionsIn(latestText, dosed);
+  const next = applyMedSubstitutions(latestText, dosed, assistantText);
+  const gone = medRemovalsIn(latestText, next).filter((m) => {
+    if (subs.some(([from, to]) => from === m || to === m || medHead(to) === medHead(m) || medBrandRelated(to, m) || medBrandRelated(from, m))) return false;
+    return true;
+  });
+  const kept = next.filter((m) => !gone.includes(m));
+  return applyMedAdds(kept, latestText, { inheritFrom: dosed });
 }
 
 // ═══ A NEW FULL LIST REPLACES THE SAVED ONES ═════════════════════════════════════════════════════════════════
@@ -1264,6 +1447,7 @@ module.exports = {
   // meds
   MED_REMOVE_RE, medRemovalsIn, workupMedSet, confirmedDosesIn, applyConfirmedDoses,
   medHead, medTypoAlias, medSubstitutionsIn, acceptedNameCheckMeds, applyMedSubstitutions,
+  medAddsIn, medBrandRelated, withInheritedStrength, looksLikeMedRemovalTarget, MED_BRAND_TO_GENERIC,
   // all three
   resolveWorkupSets, isFullClientList, withCurrentLists,
 };

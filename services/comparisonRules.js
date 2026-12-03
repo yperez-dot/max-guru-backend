@@ -441,7 +441,7 @@ const isOtcSupplement = (name) => OTC_SUPPLEMENT_RE.test(String(name || ''));
 // A bare "only" is not enough: loaded-workup boilerplate says "Only the 'Current plan' line".
 function isExclusivePlanSet(text) {
   const t = String(text || '');
-  if (/\bno other plans\b|\bning[uú]n\s+otro\s+plan\b/i.test(t)) return true;
+  if (/\bno other plans\b|\b(?:do not|don't|dont|never)\s+include any other plans\b|\bning[uú]n\s+otro\s+plan\b/i.test(t)) return true;
   const ids = (t.match(/\b[HR]\d{4}-\d{3}/gi) || []).length;
   if (/\breplace(?:\s+\w+)?\s+with\b/i.test(t) && ids >= 1) return true;
   if (/\bnada\s+m[aá]s\b/i.test(t) && (ids >= 1 || /\bplanes?\b/i.test(t))) return true;
@@ -794,18 +794,15 @@ function medsFromAsk(askText) {
   }
   // Loaded workup: every saved med stays unless she names it for removal ("remove Farxiga", "she stopped metformin") —
   // loadedWorkup.medRemovalsIn, read from her own lines only (not the saved-workup block).
+  // "Remove X. Replace with Y" / "add Y" run through workupMedSet so a replace swaps in place and an add
+  // always creates a row (Maritza Paredes / Yahoska, 2026-12-03).
+  const LW = require('./loadedWorkup');
   if (/structured facts only/i.test(rawAsk)) {
     const own = rawAsk.split('\n').filter((l) => !/^\s*(?:-\s|LOADED CLIENT WORKUP|Client:|ZIP\/county:|Plans:|Doctors \(|Doctor NPIs|Medications \(|Current plan|Saved In\/Out)/.test(l)).join('\n');
     if (saidNoMeds(own)) return [];
-    const gone = require('./loadedWorkup').medRemovalsIn(own, out);
-    const kept = gone.length ? out.filter((m) => !gone.includes(m)) : out;
-    return collapseExactMedDuplicates(require('./loadedWorkup').applyMedSubstitutions(rawAsk, require('./loadedWorkup').applyConfirmedDoses(own, kept)));
+    return collapseExactMedDuplicates(LW.workupMedSet(out, own));
   }
-  {
-    const gone = require('./loadedWorkup').medRemovalsIn(rawAsk, out);
-    const kept = gone.length ? out.filter((m) => !gone.includes(m)) : out;
-    return collapseExactMedDuplicates(require('./loadedWorkup').applyMedSubstitutions(rawAsk, kept));
-  }
+  return collapseExactMedDuplicates(LW.workupMedSet(out, rawAsk));
 }
 
 // ─── carriers the agent asks for by name ("show me Doctors, Solis, Devoted") ──
