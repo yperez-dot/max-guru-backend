@@ -92,7 +92,9 @@ function readDoctorEntries(text) {
     const raw = seg.replace(TITLED_RE, '').trim();
     const spec = (raw.match(/\(([^)]*)\)\s*$/) || [])[1];
     const e = { name: raw, raw: seg.trim() };
-    if (spec && !/,/.test(spec)) e.specialty = spec.trim();
+    const npi = (raw.match(/\b(?:npi\s*#?\s*:?\s*)?(\d{10})\b/i) || [])[1];
+    if (npi) e.npi = npi;
+    if (spec && !/,/.test(spec) && !/\bconfirm which one\b/i.test(spec)) e.specialty = spec.trim();
     entries.push(e);
     return e;
   };

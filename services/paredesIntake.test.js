@@ -277,3 +277,149 @@ test('inner title split does not cut on the word Doctor (Coral Eyes)', () => {
   const parts = DE.splitInnerDoctorTitles('Coral Eyes (no Doctor Named on file)');
   assert.equal(parts.length, 1);
 });
+
+// Yahoska, 2026-12-03 12:03 PM ET — labeled Paredes re-run after PR #280.
+const RERUN = [
+  'Mr. Paredes, 33126, current plan UHC MedicareMax FL-0028 H5420-001',
+  'Doctors:',
+  'Dr. Sergio Garcia (NPI 1548462740)',
+  'Dr. Julio C Pita (NPI 1134157407)',
+  'Dr. Raul Mitrani, MD (Internal Medicine, Clinical Cardiac Electrophysiology, Miami, NPI 1356397020)',
+  'Dr. Alessandro Villa (confirm which one)',
+  'Dr. Mark Richard Dylewski, MD (Thoracic Surgery, Pinecrest, NPI 1235136151)',
+  'Meds:',
+  'Metoprolol succinate 100 mg',
+  'Eliquis',
+  'Diltiazem',
+  'Losartan',
+  'Toujeo SoloStar',
+  'Compare with: Doctors DrMax-Dade H4140-022, Solis Healthy Living H0982-022',
+].join('\n');
+
+test('labeled Paredes re-run: every doctor, NPIs kept, 3 plans, Toujeo SoloStar', () => {
+  const f = C.parseCompareAsk(RERUN);
+  assert.equal(f.clientName, 'Mr. Paredes');
+  assert.equal(f.zip, '33126');
+  assert.equal(f.doctors.length, 5);
+  const byLast = (re) => f.doctors.find((d) => re.test(d.name));
+  assert.equal(byLast(/Garcia/).npi, '1548462740');
+  assert.equal(byLast(/Pita/).npi, '1134157407');
+  assert.equal(byLast(/Mitrani/).npi, '1356397020');
+  assert.equal(byLast(/Dylewski/).npi, '1235136151');
+  assert.ok(byLast(/Dylewski/), 'Dylewski stays on the card');
+  assert.ok(!f.doctors.some((d) => /\(\s*\)/.test(d.name)), 'no leftover empty parens');
+  assert.ok(/confirm which one/i.test(byLast(/Villa/).name));
+  assert.ok(f.meds.some((m) => /toujeo/i.test(m) && /solo\s*star/i.test(m)));
+  assert.deepEqual(f.plans, ['H5420-001', 'H4140-022', 'H0982-022']);
+  assert.deepEqual(f.currentPlans, ['H5420-001']);
+  assert.equal(CW.isFullClientRequest(RERUN), true);
+});
+
+test('Toujeo SoloStar strips the device; Check Toujeo is the drug, not a carrier', async () => {
+  assert.equal(D.drugNameBase('Toujeo SoloStar'), 'toujeo');
+  assert.equal(D.drugNameBase('Toujeo Max'), 'toujeo');
+  D._nameCache.clear();
+  const r = await D.resolveDrugName('Toujeo SoloStar', async (url) => {
+    if (/rxcui\.json/.test(String(url)) && /toujeo/i.test(String(url))) {
+      return { ok: true, async text() { return JSON.stringify({ idGroup: { rxnormId: ['261242'] } }); } };
+    }
+    return { ok: true, async text() { return '{}'; } };
+  });
+  assert.equal(r.status, 'exact');
+  assert.equal(r.name, 'toujeo');
+
+  const R = require('./comparisonRules');
+  assert.deepEqual(R.carriersUnresolved('Check Toujeo'), []);
+  const LW = require('./loadedWorkup');
+  assert.deepEqual(LW.medChecksIn('Check Toujeo'), ['Toujeo']);
+  assert.deepEqual(
+    LW.acceptedNameCheckMeds('Check Toujeo', 'Did you mean **toujeo** for "Toujeo SoloStar"?', ['Toujeo SoloStar']),
+    [],
+  );
+
+  const msgs = [
+    { role: 'user', content: RERUN },
+    { role: 'assistant', content: 'Did you mean **toujeo** for "Toujeo SoloStar"?' },
+    { role: 'user', content: 'Check Toujeo' },
+  ];
+  const fu = N.comparisonFollowUp(msgs);
+  assert.ok(fu && fu.doctors);
+  assert.equal(fu.doctors.length, 5);
+  assert.ok(fu.doctors.some((n) => /Dylewski/i.test(n)));
+  assert.ok(fu.npis && fu.npis[fu.doctors.find((n) => /Dylewski/i.test(n))] === '1235136151');
+  assert.match(fu.reason, /toujeo/i);
+  const ask = N.comparisonAskText(msgs);
+  assert.doesNotMatch(ask, /Carriers not recognized/);
+  assert.doesNotMatch(ask, /Couldn't match "Toujeo"/);
+});
+
+test('Villa confirm-which-one stays pending; a dentist is never auto-picked without a dental hint', () => {
+  const dentist = {
+    number: '1841580453',
+    enumeration_type: 'NPI-1',
+    basic: { first_name: 'ALESSANDRO', last_name: 'VILLA', credential: 'DDS, MPH' },
+    taxonomies: [{ desc: 'Dentist', primary: true, code: '122300000X' }],
+    addresses: [{ address_purpose: 'LOCATION', city: 'MIAMI', state: 'FL', postal_code: '331260000' }],
+  };
+  const md = {
+    number: '1991991991',
+    enumeration_type: 'NPI-1',
+    basic: { first_name: 'ALESSANDRO', last_name: 'VILLA', credential: 'M.D.' },
+    taxonomies: [{ desc: 'Internal Medicine', primary: true, code: '207R00000X' }],
+    addresses: [{ address_purpose: 'LOCATION', city: 'MIAMI', state: 'FL', postal_code: '331260000' }],
+  };
+  const ask = selectNpiRecords([dentist], 'Alessandro Villa (confirm which one)', '33126');
+  assert.deepEqual(ask.pick, []);
+  assert.ok(ask.ask.length >= 1);
+  assert.equal(ask.ask[0].npi, '1841580453');
+  const silent = selectNpiRecords([dentist], 'Alessandro Villa', '33126');
+  assert.deepEqual(silent.pick, []);
+  assert.ok(silent.ask.length >= 1);
+  const medical = selectNpiRecords([dentist, md], 'Alessandro Villa', '33126');
+  assert.equal(medical.pick.length, 1);
+  assert.equal(medical.pick[0].number, '1991991991');
+});
+
+test('Pita note drops the "not confirmed on all of them" clause', () => {
+  const note = N.mustKeepCoverageNote(
+    [{ requestedName: 'Julio C Pita', doctorName: 'JULIO C PITA', npi: '1134157407', status: 'done' }],
+    [{ planId: 'H5420-001', in: [], out: ['Julio C Pita'], notConfirmed: [] },
+      { planId: 'H4140-022', in: [], out: ['Julio C Pita'], notConfirmed: [] },
+      { planId: 'H0982-022', in: [], out: ['Julio C Pita'], notConfirmed: [] }],
+    [],
+  );
+  assert.match(note, /Julio C Pita is not in network on 3 of 3 checked plans/);
+  assert.doesNotMatch(note, /not "not confirmed on all of them"/);
+});
+
+test('Toujeo cells: IRA $35 cap, no varies-by-product, unverified miss is ⚠️ confirm in Sunfire', () => {
+  const EXP = require('../artifacts/comparison-export.js');
+  assert.equal(EXP.isInsulinDrug('Toujeo SoloStar'), true);
+  assert.equal(EXP.capInsulinCost('$47'), '$35');
+  assert.equal(EXP.formatMedCell({ verified: true, coverage: 'covered', tier: '3', costShare: '$25' }, null, { drugName: 'Toujeo' }), 'T3 $25');
+  assert.equal(EXP.formatMedCell({ verified: true, coverage: 'not_covered', source: 'medicare_gov' }, null, { drugName: 'Toujeo SoloStar' }), '⚠️ confirm in Sunfire');
+  const cell = N.drugCell(
+    { verified: true, coverage: 'not_covered', source: 'medicare_gov', mixedProducts: true },
+    false,
+    { drugName: 'Toujeo SoloStar' },
+  );
+  assert.equal(cell, '⚠️ confirm in Sunfire');
+  const covered = N.drugCell(
+    { verified: true, coverage: 'covered', tier: '3', costShare: '$25', mixedProducts: true, pa: false, st: false, ql: false },
+    false,
+    { drugName: 'Toujeo SoloStar' },
+  );
+  assert.equal(covered, 'T3 $25');
+  assert.doesNotMatch(covered, /varies by product/);
+});
+
+test('HTML: no Export Excel/PDF/Dismiss after a comparison reply; full paste skips the stale 1-plan note', () => {
+  const cmpSlice = HTML.slice(
+    HTML.indexOf('Comparison card already has Export Excel / PDF'),
+    HTML.indexOf('Comparison card already has Export Excel / PDF') + 420,
+  );
+  assert.match(cmpSlice, /nextMsgs = \[\.\.\.keepTableOffers\(newHistory\), assistantMsg\]/);
+  assert.doesNotMatch(cmpSlice, /tableOffer\(/);
+  assert.match(HTML, /skipStale/);
+  assert.match(HTML, /isBareExportAsk\(content\)\) \{\n\s*if \(fromComposer\) clearComposer\(\);\n\s*setMessages\(prev => \[\.\.\.prev, \{ role: "user", content, time: nowLabel\(\) \}, tableOffer\(lastTable\)\]\);/);
+});

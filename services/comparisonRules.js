@@ -930,6 +930,16 @@ function carriersUnresolved(message) {
     if (/\b(?:results?|table|grid|export|excel|pdf|meds?|drugs?|npi|zip)\b|'s\b|\d/i.test(part)) continue;
     if (CARRIER_WORDS.some(([, re]) => re.test(part) || re.test(`${part} plan`))) continue;
     if (!/[A-Za-z]{3,}/.test(part) || part.split(' ').length > 4) continue;
+    // "Check Toujeo" after a drug question is the drug, never an unmatched carrier
+    // (Yahoska / Mr. Paredes, 2026-12-03). Recognized carriers already continued above.
+    const checkLead = /\b(?:check|re-?check|look\s*up|search)\s+/i.test(m[0] || '');
+    if (checkLead && !/\s/.test(part) && !/\b(?:care|health|plan|select|gold|plus)\b/i.test(part)) continue;
+    try {
+      const D = require('./drugNames');
+      const base = typeof D.drugNameBase === 'function' ? D.drugNameBase(part) : '';
+      if (base && (D.AGENT_MED_SPELLINGS || {})[base]) continue;
+      if (/^(?:toujeo|troujeo|lantus|basaglar|tresiba|eliquis|metoprolol|diltiazem|losartan|insulin|glargine|mounjaro|ozempic|jardiance|farxiga|metformin|humalog|novolog)\b/i.test(base || part)) continue;
+    } catch (_) { /* drugNames is lazy; a cycle here must not drop a real carrier */ }
     out.push(part);
   }
   return out;

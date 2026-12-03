@@ -780,6 +780,17 @@ function sameNameCandidates(records, doctorName, zip, { max = 4, specialty } = {
  * Several specialty matches → ask (never a silent pick). Zero specialty matches → ask, never the
  * wrong specialty (CRNA for "Surgeon").
  */
+function isDentistRecord(r) {
+  return /dentist/i.test((r.taxonomies || []).map((t) => t.desc || '').join(' '))
+    || DENTIST_CRED_RE.test(String(r.basic?.credential || ''));
+}
+
+function medicalFirst(recs, zip) {
+  const qz = String(zip || '').slice(0, 5);
+  const zDist = (r) => (qz ? Math.abs(Number(locationZip(r) || 99999) - Number(qz)) : 0);
+  return [...(recs || [])].sort((a, b) => Number(isDentistRecord(a)) - Number(isDentistRecord(b)) || zDist(a) - zDist(b));
+}
+
 function selectNpiRecords(records, doctorName, zip, { specialty, max = 4 } = {}) {
   const parsed = parseName(cleanDoctorQuery(doctorName));
   const asked = specialty || extractAskedSpecialty(doctorName);
@@ -792,20 +803,30 @@ function selectNpiRecords(records, doctorName, zip, { specialty, max = 4 } = {})
   const firstOk = parsed.firstName
     ? ranked.filter((r) => firstNameAgrees(r, parsed.firstName))
     : ranked;
+  const dentalHint = DENTAL_ASK_RE.test(String(doctorName || ''));
+  const confirmWhich = /\bconfirm which one\b/i.test(String(doctorName || ''));
+  const askOf = (recs, extra = {}) => medicalFirst(recs, zip).slice(0, max).map((r) => candidateFromRecord(r, extra));
   if (!asked) {
-    const same = sameNameCandidates(firstOk.length ? firstOk : ranked, doctorName, zip);
+    const medicalOk = dentalHint ? firstOk : firstOk.filter((r) => !isDentistRecord(r));
+    const pool = medicalOk.length ? medicalOk : firstOk;
+    const same = sameNameCandidates(pool.length ? pool : ranked, doctorName, zip);
     if (same.length >= 2) return { pick: [], ask: same };
+    // "confirm which one" / a dentist with no dental hint: never a silent pick
+    // (Alessandro Villa DDS auto-picked; Yahoska / Mr. Paredes, 2026-12-03).
+    if (confirmWhich || (!dentalHint && firstOk.length && !medicalOk.length)) {
+      return { pick: [], ask: same.length ? same : askOf(pool.length ? pool : firstOk, { sameName: true }) };
+    }
     // A different first name is a different person — never silently swap
     // (Alessandro Vila ↛ Raul Ivan Vila, pathologist; Yahoska, 2026-12-03).
     if (parsed.firstName && !firstOk.length) {
       const ask = ranked.slice(0, max).map((r) => candidateFromRecord(r, { sameName: false }));
       return { pick: [], ask };
     }
-    if (firstOk.length === 1) return { pick: firstOk, ask: [] };
-    if (firstOk.length >= 2) {
-      const sameFirst = sameNameCandidates(firstOk, doctorName, zip);
+    if (pool.length === 1) return { pick: pool, ask: [] };
+    if (pool.length >= 2) {
+      const sameFirst = sameNameCandidates(pool, doctorName, zip);
       if (sameFirst.length >= 2) return { pick: [], ask: sameFirst };
-      return { pick: firstOk, ask: [] };
+      return { pick: pool, ask: [] };
     }
     return { pick: ranked, ask: [] };
   }
@@ -896,6 +917,7 @@ module.exports = {
   taxonomyDescriptionFor,
   nearbyNameMatches,
   selectNpiRecords,
+  isDentistRecord,
   sameNameDirectoryHit,
   candidateFromRecord,
 };

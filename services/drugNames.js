@@ -121,7 +121,7 @@ function expandMedList(list) {
 // "Clobetasol 0.05% cream" / "… 0.05% solution": the strength ("0.05%" — '%' has no word boundary after it) and the
 // form word are stripped for the RxNorm check; the med keeps them as its label (Live bug, 2026-10-21: cream and
 // solution read "not a drug name RxNorm knows" while shampoo resolved).
-const STRIP_RE = /\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|units?|iu|meq|%)(?:\s*\/\s*(?:mg|ml|hr|h))?|\b24\s*hrs?\b|\b(?:shampoo|foam|scalp|external|wash|lotion|lot|liquid|er|xr|xl|sr|cr|dr|ec|odt|la|hcl|pah|bph|oral|ophthalmic|eye|ear|otic|pen|inhaler|vial|ellipta|diskus|respimat|flexpen|kwikpen|flextouch|hfa|turbuhaler|handihaler|breezhaler|autoinjector|sureclick|daily|bid|tid|qd|prn|diprop|dipr|extended\s+release|delayed\s+release)\b/gi;
+const STRIP_RE = /\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|units?|iu|meq|%)(?:\s*\/\s*(?:mg|ml|hr|h))?|\b24\s*hrs?\b|\b(?:shampoo|foam|scalp|external|wash|lotion|lot|liquid|er|xr|xl|sr|cr|dr|ec|odt|la|hcl|pah|bph|oral|ophthalmic|eye|ear|otic|pen|inhaler|vial|ellipta|diskus|respimat|flexpen|kwikpen|flextouch|solostar|solo\s*star|hfa|turbuhaler|handihaler|breezhaler|autoinjector|sureclick|daily|bid|tid|qd|prn|diprop|dipr|extended\s+release|delayed\s+release)\b|\bmax\b/gi;
 
 /** "rasuvostatin 10mg tablets" → "rasuvostatin" (the part RxNorm should match). */
 function drugNameBase(raw) {
@@ -542,6 +542,7 @@ module.exports = {
   drugNameBase,
   similarity,
   resolveDrugName,
+  AGENT_MED_SPELLINGS,
   sameCoreDrug,
   drugTokensInText,
   restrictionsKnownFor,

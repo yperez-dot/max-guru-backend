@@ -1572,9 +1572,12 @@ async function medicareGovStrengthVariants({ drugName, planIds, year }, fetchImp
       // not; or one tier vs another): say "varies by product", never pick one.
       const tiers = new Set(dcs.filter((d) => d.covered !== false && parseTierNumber(d.tier)).map((d) => parseTierNumber(d.tier)));
       const mixed = (covered && notCovered) || tiers.size > 1;
+      // Insulin: a covered NDC is the answer (IRA $35 cap). Do not flag "varies by product"
+      // when some device/NDC of the same insulin is uncovered (Yahoska / Toujeo, 2026-12-03).
+      const insulinMix = /\b(?:insulin|toujeo|lantus|basaglar|tresiba|glargine|lispro|aspart|detemir|degludec)\b/i.test(`${b.productName || ''} ${b.strength || ''}`);
       if (covered) {
         variants.push({ strength: b.strength, ...(b.indication ? { indication: b.indication } : {}), productName: b.productName, verified: true, coverage: 'covered', tier: parseTierNumber(covered.tier), pa: null, st: null, ql: null,
-          ...(excluded.includes(String(covered.ndc)) ? { excludedDrug: true } : {}), ...(mixed ? { mixedProducts: true } : {}), source: 'medicare_gov' });
+          ...(excluded.includes(String(covered.ndc)) ? { excludedDrug: true } : {}), ...(mixed && !insulinMix ? { mixedProducts: true } : {}), source: 'medicare_gov' });
       } else if (notCovered) {
         variants.push({ strength: b.strength, ...(b.indication ? { indication: b.indication } : {}), productName: b.productName, verified: true, coverage: 'not_covered', tier: null, source: 'medicare_gov' });
       } else {
@@ -1868,7 +1871,7 @@ async function lookupMedicareGov({ drugName, ndc, hintNdc, planId, year, strictN
     const hit = extractMedicareGovCost(res.json, planId, y);
     if (concepts[useNdc] && hit.coverage) answeredByConcept.set(concepts[useNdc].rxcui, hit.coverage);
     if (hit.coverage === 'covered' && hit.tier) {
-      if (isExact) return remember(build(hit, useNdc, (await mixedWith(useNdc)) ? { mixedProducts: true } : {}));
+      if (isExact) return remember(build(hit, useNdc, (!/\b(?:insulin|toujeo|lantus|basaglar|tresiba|glargine)\b/i.test(String(drugName || '')) && await mixedWith(useNdc)) ? { mixedProducts: true } : {}));
       if (!otherCovered) otherCovered = { hit, useNdc };
       continue;
     }
@@ -2039,6 +2042,9 @@ const BRAND_TO_GENERIC = {
   cozaar: 'Losartan',
   diovan: 'Valsartan',
   lyrica: 'Pregabalin',
+  toujeo: 'Insulin Glargine',
+  lantus: 'Insulin Glargine',
+  basaglar: 'Insulin Glargine',
   farxiga: 'Dapagliflozin',
   xanax: 'Alprazolam',
   klonopin: 'Clonazepam',

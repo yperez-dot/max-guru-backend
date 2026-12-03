@@ -1391,6 +1391,17 @@
     if (/^\$/.test(s)) return s.replace(/\s+/g, "");
     return s.replace(/\s+/g, " ");
   }
+  const INSULIN_RE = /\b(?:insulin|toujeo|lantus|basaglar|tresiba|levemir|humalog|novolog|fiasp|apidra|admelog|semglee|rezvoglar|lyumjev|soliqua|xultophy|glargine|lispro|aspart|detemir|degludec|glulisine)\b/i;
+  const IRA_INSULIN_CAP = 35;
+  function isInsulinDrug(name) {
+    return INSULIN_RE.test(String(name || ""));
+  }
+  function capInsulinCost(cost) {
+    const m = String(cost || "").match(/\$\s*(\d+(?:\.\d+)?)/);
+    if (!m) return cost;
+    if (Number(m[1]) > IRA_INSULIN_CAP) return String(cost).replace(/\$\s*\d+(?:\.\d+)?/, "$" + IRA_INSULIN_CAP);
+    return cost;
+  }
   /**
    * ONE med-cell formatter for chat, Excel and PDF.
    * Covered: "T# $X" or "T# X%" (single spaces). Unpriced: "Not covered" or "Confirm".
@@ -1400,12 +1411,17 @@
   function formatMedCell(status, plan, opts) {
     if (!status || !status.verified) return "Confirm";
     if (status.strengthNote || status.tierScope === "drug_level") return "Confirm";
-    if (status.coverage === "not_covered") return "Not covered";
+    const insulin = isInsulinDrug((opts && opts.drugName) || status.drugName || status.query || "");
+    if (status.coverage === "not_covered") {
+      if (insulin && !/^sunfire$/i.test(String(status.source || ""))) return "⚠️ confirm in Sunfire";
+      return "Not covered";
+    }
     if (!status.tier) return "Confirm";
     const showQl = opts && opts.showQl === true;
-    const cost = formatMedCost(
+    let cost = formatMedCost(
       status.costShare || formatBenefitValue(plan && plan["tier" + status.tier], "tier" + status.tier)
     );
+    if (insulin) cost = capInsulinCost(cost);
     const flags = [
       status.pa ? "PA" : "",
       status.st ? "ST" : "",
@@ -2712,7 +2728,7 @@
           if (shown && /^⏱|timed\s*out/i.test(String(shown))) return NETWORK_TIMED_OUT;
           if (!shown && drug.timedOut && !(s && (s.verified || s.reason || s.source || s.planId))) return NETWORK_TIMED_OUT;
           const showQl = payload.showQl === true;
-          const formatted = formatMedCell(s, plans[i], { showQl: showQl });
+          const formatted = formatMedCell(s, plans[i], { showQl: showQl, drugName: drug.name });
           const text = shown && !/Tier|·/.test(String(shown)) ? String(shown) : formatted;
           return showQl ? text : stripQuantityLimits(text);
         });
@@ -3989,6 +4005,8 @@
     parseFormularyLookupLine,
     normalizeDrugs,
     formatMedCell,
+    isInsulinDrug,
+    capInsulinCost,
     formatMedCost,
     formatDrugCell,
     stripQuantityLimits,
