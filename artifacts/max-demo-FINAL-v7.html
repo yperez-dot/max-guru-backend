@@ -3052,7 +3052,7 @@
         const cells = statuses.map((s, i) => {
           const shown = drug.screen && drug.screen[String(displayContractPbp(plans[i]) || "").toUpperCase().slice(0, 9)];
           if (shown && /^⏱|timed\s*out/i.test(String(shown))) return NETWORK_TIMED_OUT;
-          if (!shown && drug.timedOut && !(s && s.verified)) return NETWORK_TIMED_OUT;
+          if (!shown && drug.timedOut && !(s && (s.verified || s.reason || s.source || s.planId))) return NETWORK_TIMED_OUT;
           const showQl = payload.showQl === true;
           const formatted = formatMedCell(s, plans[i], { showQl: showQl });
           const text = shown && !/Tier|·/.test(String(shown)) ? String(shown) : formatted;
@@ -4908,6 +4908,26 @@
       : "✅ Re-check finished — " + (n ? n + " timed-out check" + (n > 1 ? "s" : "") + " " : "") + "updated:";
     return { grid: head + "\n\n" + grid, followUp };
   }
+  /**
+   * Pin a finished background re-check to the workup that started it. Opening another
+   * workup mid-recheck must not drop the table — park it on the original id so it is
+   * there when she returns (Maritza Paredes, 2026-12-02).
+   */
+  function parkRecheckUpdate({ currentWorkupId, startWorkupId, parked, history, msgs, recheckId }) {
+    const key = startWorkupId || "__new";
+    if (startWorkupId && startWorkupId === currentWorkupId) {
+      return { live: true, key, messages: msgs || [] };
+    }
+    if (!startWorkupId && !currentWorkupId) {
+      return { live: true, key, messages: msgs || [] };
+    }
+    const base = parked && Array.isArray(parked.messages) ? parked.messages : (history || []);
+    return {
+      live: false,
+      key,
+      messages: [...base.filter((m) => m && m.recheckOf !== recheckId && !m.pendingFor), ...(msgs || [])],
+    };
+  }
   function recoveredDoctorsNote(workup) {
     const w = workup || {};
     const names = (Array.isArray(w.recoveredDoctors) ? w.recoveredDoctors : []).filter(Boolean);
@@ -5200,6 +5220,7 @@
     recoveredDoctorsRunAsk,
     isBareExportAsk,
     recheckReply,
+    parkRecheckUpdate,
     workupListLabel,
     formatUpdatedAt,
     rehydratePlans,
@@ -9217,6 +9238,11 @@ function App() {
       if (parked) {
         const turns = parked.messages.filter((m) => m && (m.role === "user" || m.role === "assistant") && !m.pendingFor);
         next.push(...turns);
+        if (Array.isArray(parked.toolResults) && parked.toolResults.length) {
+          sessionToolResultsRef.current = window.MaxComparisonExport && typeof window.MaxComparisonExport.mergeToolResults === "function"
+            ? window.MaxComparisonExport.mergeToolResults(sessionToolResultsRef.current, parked.toolResults)
+            : [...sessionToolResultsRef.current, ...parked.toolResults];
+        }
         if (parked.pending) next.push({ role: "assistant", content: "Max is still working on this request — the reply will appear here.", pendingFor: workup.id, time: nowLabel() });
         else delete parkedChatsRef.current[workup.id];
       }
@@ -10048,7 +10074,7 @@ function App() {
       messagesRef.current = nextMsgs;
       setMessages(nextMsgs);
       // Timed-out cells: re-checked in the background, posted as an update when they finish — no re-paste.
-      if (result.recheck && result.recheck.id) void followRecheck(result.recheck.id, gen);
+      if (result.recheck && result.recheck.id) void followRecheck(result.recheck.id, gen, startWorkupId, newHistory);
     } catch (err) {
       if (gen !== chatGenRef.current) {
         if (!(err && err.code === "access_required")) deliverParkedReply(startWorkupId, newHistory, [{ role: "assistant", content: "Couldn't finish this request — send it again.", time: nowLabel() }]);
@@ -10097,19 +10123,38 @@ function App() {
     }
   };
 
-  const followRecheck = async (id, gen) => {
+  const followRecheck = async (id, gen, workupId, history) => {
     const done = await pollRecheck(id);
-    if (gen !== chatGenRef.current) return; // she started another chat
+    const failMsg = { role: "assistant", content: "⏱ The re-check of the timed-out cells didn't finish — send the same message again to re-check them.", time: nowLabel() };
+    const W = window.MaxClientWorkups;
+    const deliver = (msgs, toolResults) => {
+      const parkedKey = workupId || "__new";
+      const parked = parkedChatsRef.current[parkedKey];
+      const dest = W && typeof W.parkRecheckUpdate === "function"
+        ? W.parkRecheckUpdate({ currentWorkupId: currentWorkupIdRef.current, startWorkupId: workupId, parked, history, msgs, recheckId: id })
+        : { live: gen === chatGenRef.current, key: parkedKey, messages: msgs };
+      if (dest.live) {
+        if (Array.isArray(toolResults)) sessionToolResultsRef.current = [...sessionToolResultsRef.current, ...toolResults];
+        setMessages(prev => { const next = [...prev.filter((m) => m.recheckOf !== id), ...msgs]; messagesRef.current = next; return next; });
+        return;
+      }
+      const mergedTools = [...((parked && parked.toolResults) || []), ...(toolResults || [])];
+      parkedChatsRef.current[dest.key] = {
+        messages: dest.messages,
+        pending: false,
+        ...(mergedTools.length ? { toolResults: mergedTools } : {}),
+      };
+      const w = (workups || []).find((x) => x.id === workupId);
+      setWorkupNotice("Max finished the re-check for " + ((w && w.clientName) || "the chat you left") + " — open its tab to see it.");
+    };
     if (!done || done.error || !done.rendered) {
-      setMessages(prev => [...prev, { role: "assistant", content: "⏱ The re-check of the timed-out cells didn't finish — send the same message again to re-check them.", time: nowLabel() }]);
+      deliver([failMsg], []);
       return;
     }
-    const W = window.MaxClientWorkups;
     const parts = W && typeof W.recheckReply === "function" ? W.recheckReply(done) : { grid: done.rendered, followUp: "" };
-    if (Array.isArray(done.toolResults)) sessionToolResultsRef.current = [...sessionToolResultsRef.current, ...done.toolResults];
     const more = [{ role: "assistant", content: parts.grid, time: nowLabel(), recheckOf: id }];
     if (parts.followUp) more.push({ role: "assistant", content: parts.followUp, time: nowLabel(), followUpOf: true });
-    setMessages(prev => { const next = [...prev, ...more]; messagesRef.current = next; return next; });
+    deliver(more, Array.isArray(done.toolResults) ? done.toolResults : []);
   };
 
   const send = (text) => {

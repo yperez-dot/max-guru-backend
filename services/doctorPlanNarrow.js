@@ -4358,7 +4358,9 @@ function medsTable(drugResults, plans, knownMeds = [], opts = {}) {
     const cells = plans.map((p) => {
       const row = drugRowFor(r, p.planId);
       // Ran out of time on this plan: "⏱ timed out", never a final-looking ❔.
-      if (r.timedOut && !(row && row.verified)) return R.TIMED_OUT_CELL;
+      // A plan that already returned a row keeps that cell — only unfinished plan/drug
+      // cells are ⏱, never the whole row (Maritza Paredes, 2026-12-02).
+      if (r.timedOut && !row) return R.TIMED_OUT_CELL;
       return drugCell(row, Boolean(r.notCoveredNote), r, cellOpts);
     });
     // She asked for one drug and the lookup answered a combination product ("tramadol" -> "Tramadol-Acetaminophen"):
@@ -4573,6 +4575,10 @@ function noteFitsGrid(line, rendered) {
   // Meds claims when there is no meds table (or the lookup failed).
   const medsOk = /^\*\*Meds\*\*$/m.test(grid) && !grid.includes(R.MEDS_UNREADABLE) && /\|\s*T\d|\bTier\b|\$\d/.test(grid.slice(grid.indexOf('**Meds**')));
   if (!medsOk && /\b(?:meds?|medications?|drugs?|prescriptions?|formulary|tiers?|copays?)\b/i.test(t) && !/\?\s*$/.test(t)) return false;
+  // Finished / timed-out counts come from the server ⏱ line, never the model's own tally
+  // ("3 of 10 finished" disagreed with the table — Maritza Paredes, 2026-12-02).
+  if (/\b\d+\s+of\s+\d+\b/.test(t) && /\b(?:finished|done|complete|completed|timed?\s*out|ran out of time)\b/i.test(t)) return false;
+  if (/\b(?:only\s+)?\d+\s+(?:meds?|drugs?|lookups?|cells?)\s+(?:finished|timed?\s*out|completed|done)\b/i.test(t)) return false;
   // Re-asking her to confirm a doctor the server did not flag.
   if (/\b(?:confirm|is (?:this|that) (?:the )?(?:right|correct)|correct (?:match|doctor|provider|npi)|right (?:doctor|provider|match))\b/i.test(t)
       && /\b(?:doctor|dr\.?|provider|npi|match|he|she)\b/i.test(t)) {

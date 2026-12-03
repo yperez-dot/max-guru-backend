@@ -550,6 +550,26 @@
       : "✅ Re-check finished — " + (n ? n + " timed-out check" + (n > 1 ? "s" : "") + " " : "") + "updated:";
     return { grid: head + "\n\n" + grid, followUp };
   }
+  /**
+   * Pin a finished background re-check to the workup that started it. Opening another
+   * workup mid-recheck must not drop the table — park it on the original id so it is
+   * there when she returns (Maritza Paredes, 2026-12-02).
+   */
+  function parkRecheckUpdate({ currentWorkupId, startWorkupId, parked, history, msgs, recheckId }) {
+    const key = startWorkupId || "__new";
+    if (startWorkupId && startWorkupId === currentWorkupId) {
+      return { live: true, key, messages: msgs || [] };
+    }
+    if (!startWorkupId && !currentWorkupId) {
+      return { live: true, key, messages: msgs || [] };
+    }
+    const base = parked && Array.isArray(parked.messages) ? parked.messages : (history || []);
+    return {
+      live: false,
+      key,
+      messages: [...base.filter((m) => m && m.recheckOf !== recheckId && !m.pendingFor), ...(msgs || [])],
+    };
+  }
   function recoveredDoctorsNote(workup) {
     const w = workup || {};
     const names = (Array.isArray(w.recoveredDoctors) ? w.recoveredDoctors : []).filter(Boolean);
@@ -842,6 +862,7 @@
     recoveredDoctorsRunAsk,
     isBareExportAsk,
     recheckReply,
+    parkRecheckUpdate,
     workupListLabel,
     formatUpdatedAt,
     rehydratePlans,

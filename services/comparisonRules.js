@@ -677,6 +677,41 @@ function stripCommandSentences(text) {
     .join('\n');
 }
 
+/** Same typed drug + same strength (or both none). Brand vs generic stay two names until collapseMedLookups. */
+function exactMedDuplicate(a, b) {
+  const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const x = norm(a);
+  const y = norm(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (!sameDrug(a, b)) return false;
+  const head = (s) => norm(s).split(/[\s/(-]+/)[0];
+  if (head(a) !== head(b)) return false;
+  try {
+    const DN = require('./drugNames');
+    const pa = DN.medNameParts(a);
+    const pb = DN.medNameParts(b);
+    const sa = String(pa.strength || '').replace(/\s+/g, '').toLowerCase();
+    const sb = String(pb.strength || '').replace(/\s+/g, '').toLowerCase();
+    if (sa !== sb) return false;
+    if (pa.form && pb.form && pa.form !== pb.form) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function collapseExactMedDuplicates(list) {
+  const out = [];
+  for (const m of list || []) {
+    const s = String(m || '').trim();
+    if (!s) continue;
+    if (out.some((o) => exactMedDuplicate(o, s))) continue;
+    out.push(s);
+  }
+  return out;
+}
+
 function medsFromAsk(askText) {
   const rawAsk = normalizeMedListLabels(String(askText || ''));
   const t = stripCommandSentences(rawAsk);
@@ -764,12 +799,12 @@ function medsFromAsk(askText) {
     if (saidNoMeds(own)) return [];
     const gone = require('./loadedWorkup').medRemovalsIn(own, out);
     const kept = gone.length ? out.filter((m) => !gone.includes(m)) : out;
-    return require('./loadedWorkup').applyMedSubstitutions(rawAsk, require('./loadedWorkup').applyConfirmedDoses(own, kept));
+    return collapseExactMedDuplicates(require('./loadedWorkup').applyMedSubstitutions(rawAsk, require('./loadedWorkup').applyConfirmedDoses(own, kept)));
   }
   {
     const gone = require('./loadedWorkup').medRemovalsIn(rawAsk, out);
     const kept = gone.length ? out.filter((m) => !gone.includes(m)) : out;
-    return require('./loadedWorkup').applyMedSubstitutions(rawAsk, kept);
+    return collapseExactMedDuplicates(require('./loadedWorkup').applyMedSubstitutions(rawAsk, kept));
   }
 }
 
@@ -1028,6 +1063,8 @@ module.exports = {
   planEligibility,
   csnpHintsFromMeds,
   medsFromAsk,
+  exactMedDuplicate,
+  collapseExactMedDuplicates,
   isBlankMedName,
   isFollowUpCommand,
   stripCommandSentences,

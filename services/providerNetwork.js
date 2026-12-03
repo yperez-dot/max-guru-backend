@@ -1205,7 +1205,30 @@ async function lookupProviderNetwork(toolInput = {}, context = {}) {
       // A drug that errors or runs out of time is still her med: its row stays, every cell ❔ not confirmed — never dropped
       // (Evelyn Nieves, 2026-10-20: on a 4-plan table only Mounjaro came back and the other 5 meds vanished from the
       // table and the export).
-      const missed = (drugName, why) => ({ drugName, byPlanId: {}, lookups: [], timedOut: why === 'timeout', error: why === 'timeout' ? null : why });
+      const missed = (drugName, why) => {
+        if (why === 'timeout') {
+          let snap = { byPlanId: {}, lookups: [], timedOutPlanIds: planIds.slice() };
+          try {
+            const C = require('./compareJobs');
+            if (typeof C.snapshotFormularyCached === 'function') snap = C.snapshotFormularyCached({ drugName, planIds, year });
+          } catch (_) { /* snapshot is best-effort */ }
+          const unfinished = (snap.timedOutPlanIds && snap.timedOutPlanIds.length)
+            ? snap.timedOutPlanIds
+            : planIds.filter((id) => {
+              const want = String(id || '').slice(0, 9).toUpperCase();
+              return !Object.keys(snap.byPlanId || {}).some((k) => k.slice(0, 9).toUpperCase() === want);
+            });
+          return {
+            drugName,
+            byPlanId: snap.byPlanId || {},
+            lookups: snap.lookups || Object.values(snap.byPlanId || {}),
+            timedOut: unfinished.length > 0,
+            timedOutPlanIds: unfinished,
+            error: null,
+          };
+        }
+        return { drugName, byPlanId: {}, lookups: [], timedOut: false, error: why };
+      };
       drugs = await Promise.all(meds.map((drugName) => {
         // Started early on the same columns: that lookup. Otherwise (columns picked by the doctors) start it now.
         const early = rawDrug.get(drugName);

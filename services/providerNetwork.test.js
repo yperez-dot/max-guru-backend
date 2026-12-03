@@ -94,6 +94,10 @@ stub('compareJobs', {
     for (const id of planIds) byPlanId[id] = { planId: id, verified: true, tier: 1, coverage: 'covered', costShare: '$0' };
     return { drugName, lookups: Object.values(byPlanId), byPlanId };
   },
+  snapshotFormularyCached: ({ drugName, planIds }) => {
+    if (knobs.rxPartial && knobs.rxPartial[drugName]) return knobs.rxPartial[drugName];
+    return { drugName, byPlanId: {}, lookups: [], timedOutPlanIds: planIds || [] };
+  },
 });
 
 const originalFetch = global.fetch;
@@ -327,6 +331,7 @@ describe('timed-out cells: ⏱ status, own med budget, background re-check', () 
     knobs.resolveHumana = [];
     knobs.rxCalls = [];
     knobs.rxHold = {};
+    knobs.rxPartial = {};
   });
   afterEach(() => {
     knobs.resolveHumana.splice(0).forEach((r) => r());
@@ -360,6 +365,24 @@ describe('timed-out cells: ⏱ status, own med budget, background re-check', () 
     assert.doesNotMatch(job.result.rendered, /⏱/);
     assert.match(job.result.rendered.split('\n').find((l) => /^\| metformin/i.test(l)) || '', /T1/);
     assert.ok(job.result.toolResults.some((t) => t.tool === 'lookup_formulary' && t.output.drugName === 'metformin' && !t.output.timedOut));
+  });
+
+  it('keeps a finished plan cell when the deadline hits mid-drug', async () => {
+    knobs.rxHold = { losartan: new Promise(() => {}) };
+    knobs.rxPartial = {
+      losartan: {
+        drugName: 'losartan',
+        byPlanId: { 'H1036-065C': { planId: 'H1036-065C', verified: true, tier: 1, coverage: 'covered', costShare: '$0' } },
+        lookups: [{ planId: 'H1036-065C', verified: true, tier: 1, coverage: 'covered', costShare: '$0' }],
+        timedOutPlanIds: ['H1045-005'],
+      },
+    };
+    const messages = [{ role: 'user', content: 'Client ZIP 33332. Doctors: Ernesto Padron. Meds: losartan. Compare Humana Gold Plus H1036-065C and UHC H1045-005' }];
+    const out = await lookupProviderNetwork({ doctors: [{ doctorName: 'Ernesto Padron' }], zip: '33332' }, { deadlineAt: Date.now() + 400, messages });
+    const row = out.structured.rendered.split('\n').find((l) => /^\| losartan/i.test(l)) || '';
+    assert.match(row, /T1 \$0/);
+    assert.match(row, /⏱ timed out/);
+    assert.doesNotMatch(row, /⏱ timed out \| ⏱ timed out/);
   });
 
   it('named plans: the meds start alongside the doctors (their own budget), not after them', async () => {

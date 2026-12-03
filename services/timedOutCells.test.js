@@ -66,7 +66,8 @@ test('the background re-check result becomes chat bubbles: header, updated grid,
   assert.equal(r.followUp, 'SNP note.');
   assert.match(W.recheckReply({ rendered: 'x', stillTimedOut: 2 }).grid, /^⏱ Re-check finished — 2 still timed out/);
   const html = require('fs').readFileSync(require.resolve('../artifacts/max-demo-FINAL-v7.html'), 'utf8');
-  assert.match(html, /if \(result\.recheck && result\.recheck\.id\) void followRecheck\(result\.recheck\.id, gen\);/);
+  assert.match(html, /if \(result\.recheck && result\.recheck\.id\) void followRecheck\(result\.recheck\.id, gen, startWorkupId, newHistory\);/);
+  assert.match(html, /parkRecheckUpdate/);
   assert.match(html, /API_BASE \+ "\/chat\/recheck\/"/);
   assert.match(html, /function recheckReply\(result\)/, 'client-workups.js is synced into the page');
 });
@@ -108,4 +109,72 @@ test('Excel/PDF built from the chat table: "⏱ timed out" cells export as "Time
   const rows = exp.buildComparisonModel({ ...p, clientName: 'X', keepPlanOrder: true }).aoa.filter((r) => /^(dr\. )?ana diaz$|^losartan$/i.test(String(r[0])));
   assert.equal(rows.length, 2);
   for (const r of rows) assert.deepEqual(r.slice(1), ['Timed out — re-check', 'Timed out — re-check']);
+});
+
+test('deadline: finished plan cells stay; only unfinished plan/drug cells are ⏱', () => {
+  const mixed = {
+    drugName: 'losartan',
+    timedOut: true,
+    timedOutPlanIds: ['H1036-054C'],
+    lookups: [{ planId: 'H5420-014', verified: true, tier: 1, costShare: '$0' }],
+    byPlanId: { 'H5420-014': { planId: 'H5420-014', verified: true, tier: 1, costShare: '$0' } },
+  };
+  const docs = [{ doctorName: 'Ana Diaz', requestedName: 'Ana Diaz', status: 'done', networks: [], inNetworkPlans: [], outOfNetworkPlans: [], carriersIn: [] }];
+  const out = N.renderedAnswer(docs, ASK, { drugs: [mixed] });
+  const row = out.split('\n').find((l) => /^\| losartan/i.test(l));
+  assert.match(row, /T1 \$0/);
+  assert.match(row, /⏱ timed out/);
+  assert.doesNotMatch(row, /⏱ timed out \| ⏱ timed out/);
+  const exp = require('../artifacts/comparison-export.js');
+  const { toExportDrug } = require('./formularyLookup');
+  const plans = [{ planId: 'H5420-014', carrier: 'UnitedHealthcare', planName: 'UHC MedicareMax', county: 'Miami-Dade' }, { planId: 'H1036-054C', carrier: 'Humana', planName: 'Humana Gold Plus', county: 'Miami-Dade' }];
+  const payload = exp.buildExportPayload(plans, out, { planSetFixed: true, toolResults: [], drugs: [toExportDrug(mixed)] });
+  const model = exp.buildComparisonModel({ ...payload, clientName: 'X', keepPlanOrder: true });
+  const excel = model.aoa.find((r) => String(r[0] || '').toLowerCase().startsWith('losartan'));
+  assert.match(String(excel[1]), /T1/);
+  assert.equal(excel[2], 'Timed out — re-check');
+});
+
+test('an unfinished unverified row is kept (not wiped to ⏱) when the deadline hits', () => {
+  const mixed = {
+    drugName: 'ezetimibe',
+    timedOut: true,
+    byPlanId: { 'H5420-014': { planId: 'H5420-014', verified: false, reason: 'medicare_gov_empty_costs' } },
+    lookups: [{ planId: 'H5420-014', verified: false, reason: 'medicare_gov_empty_costs' }],
+  };
+  const docs = [{ doctorName: 'Ana Diaz', requestedName: 'Ana Diaz', status: 'done', networks: [], inNetworkPlans: [], outOfNetworkPlans: [], carriersIn: [] }];
+  const out = N.renderedAnswer(docs, ASK, { drugs: [mixed] });
+  const row = out.split('\n').find((l) => /^\| ezetimibe/i.test(l));
+  assert.doesNotMatch(row, /⏱ timed out \| ⏱ timed out/);
+  assert.match(row, /⏱ timed out/);
+});
+
+test('model finished/timed-out counts are dropped; the server ⏱ line is the count', () => {
+  const docs = [{ ...timedDoc, status: 'done', inNetworkPlans: [], outOfNetworkPlans: [], carriersIn: [] }];
+  const rendered = N.renderedAnswer(docs, ASK, { drugs: [losartanOut, ezetimibe], recheck: true });
+  assert.equal(N.noteFitsGrid('3 of 10 finished before the wait.', rendered), false);
+  assert.equal(N.noteFitsGrid('Only 1 med finished.', rendered), false);
+  const reply = N.enforceRenderedTable('3 of 10 finished before the wait.\nAsk her about dental.', rendered);
+  assert.doesNotMatch(reply, /3 of 10/);
+});
+
+test('parkRecheckUpdate pins the finished table to the original workup', () => {
+  const W = require('../artifacts/client-workups.js');
+  const msgs = [{ role: 'assistant', content: 'updated grid', recheckOf: 'rc1' }];
+  const live = W.parkRecheckUpdate({ currentWorkupId: 'wu-a', startWorkupId: 'wu-a', parked: null, history: [], msgs, recheckId: 'rc1' });
+  assert.equal(live.live, true);
+  const parked = W.parkRecheckUpdate({
+    currentWorkupId: 'wu-b',
+    startWorkupId: 'wu-a',
+    parked: { messages: [{ role: 'user', content: 'compare 6 plans' }, { role: 'assistant', content: '⏱ working', pendingFor: 'wu-a' }] },
+    history: [{ role: 'user', content: 'stale send-time history' }],
+    msgs,
+    recheckId: 'rc1',
+  });
+  assert.equal(parked.live, false);
+  assert.equal(parked.key, 'wu-a');
+  assert.ok(parked.messages.some((m) => m.content === 'updated grid'));
+  assert.ok(parked.messages.some((m) => m.content === 'compare 6 plans'));
+  assert.ok(!parked.messages.some((m) => m.content === 'stale send-time history'));
+  assert.ok(!parked.messages.some((m) => m.pendingFor));
 });
