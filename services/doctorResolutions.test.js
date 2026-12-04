@@ -220,8 +220,8 @@ test('a med RxNorm auto-corrected is priced with a verify note, not re-asked as 
 test('a bare "export" in the chat is answered on the page (chips), never sent or queued', () => {
   const W = require('../artifacts/client-workups.js');
   const f = W.isBareExportAsk || globalThis.MaxClientWorkups.isBareExportAsk;
-  for (const t of ['export', 'Export.', 'export excel', 'export to pdf', 'pdf', 'download the table']) assert.equal(f(t), true, t);
-  for (const t of ['export the meds for H1036', 'export and remove careplus', 'add H1036-121', 'hello']) assert.equal(f(t), false, t);
+  for (const t of ['export', 'Export.', 'export excel', 'export to pdf', 'pdf', 'download the table', 'please export this comparison for Theresa Chamberlain']) assert.equal(f(t), true, t);
+  for (const t of ['export and remove careplus', 'add H1036-121', 'hello']) assert.equal(f(t), false, t);
   const html = require('fs').readFileSync(require.resolve('../artifacts/max-demo-FINAL-v7.html'), 'utf8');
-  assert.match(html, /isBareExportAsk\(content\)\) \{\n\s*if \(fromComposer\) clearComposer\(\);\n\s*setMessages\(prev => \[\.\.\.prev, \{ role: "user", content, time: nowLabel\(\) \}, tableOffer\(lastTable\)\]\);/);
+  assert.match(html, /Got it — here's the side-by-side export for \$\{who\}\. Click Excel or PDF below/);
 });

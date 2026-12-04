@@ -484,7 +484,7 @@ test('HTML: no Export Excel/PDF/Dismiss after a comparison reply; full paste ski
   assert.match(cmpSlice, /nextMsgs = \[\.\.\.keepTableOffers\(newHistory\), assistantMsg\]/);
   assert.doesNotMatch(cmpSlice, /tableOffer\(/);
   assert.match(HTML, /skipStale/);
-  assert.match(HTML, /isBareExportAsk\(content\)\) \{\n\s*if \(fromComposer\) clearComposer\(\);\n\s*setMessages\(prev => \[\.\.\.prev, \{ role: "user", content, time: nowLabel\(\) \}, tableOffer\(lastTable\)\]\);/);
+  assert.match(HTML, /Got it — here's the side-by-side export for \$\{who\}\. Click Excel or PDF below/);
 });
 
 // Yahoska live rerun after PR #281 — exact typo'd paste (Vila / Diatalezen / Troujeo / Mitriani / Dylweski).

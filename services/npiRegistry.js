@@ -370,6 +370,34 @@ function firstNameAgrees(result, firstName) {
   return fn === qf || mn === qf || fn.startsWith(qf) || qf.startsWith(fn) && fn.length >= 3;
 }
 
+/**
+ * Typed middle name / initial vs NPPES middle and compound last.
+ * "Noelle" keeps Melissa Noelle Franco DO and drops Melissa Franco PA.
+ * "Fairbanks" matches FLAVIA FAIRBANKS RUANO even when the rest of the typed
+ * surname (Lima de Oliveira) is a prior / compound name (Theresa Chamberlain, 2026-12-04).
+ */
+function middleNameAgrees(result, middleName) {
+  const q = String(middleName || '').replace(/\./g, '').trim();
+  if (!q) return true;
+  const b = result?.basic || {};
+  const recMid = String(b.middle_name || '').replace(/\./g, '').trim();
+  const recLast = String(b.last_name || '');
+  const q0 = q.split(/\s+/)[0];
+  const Q = q0.toUpperCase();
+  if (!Q) return true;
+  if (Q.length === 1) {
+    const r0 = recMid.split(/\s+/)[0] || '';
+    return r0.toUpperCase().startsWith(Q);
+  }
+  const parts = `${recMid} ${recLast}`.toUpperCase().split(/[\s-]+/).filter(Boolean);
+  return parts.some((p) => p === Q || p.startsWith(Q) || (Q.startsWith(p) && p.length >= 3));
+}
+
+/** Middle + last tokens, skipping surname particles — used to retry compound / changed surnames. */
+function compoundSurnameParts(tokens) {
+  return (tokens || []).slice(1).filter((t) => t && !SURNAME_PARTICLES.has(t.toLowerCase()) && t.replace(/[^A-Za-z]/g, '').length >= 3);
+}
+
 async function lookupByNumber(npi) {
   if (!npi) return [];
   const url = `${NPI_REGISTRY_BASE}?version=2.1&number=${encodeURIComponent(npi)}`;
@@ -448,11 +476,13 @@ async function lookupByName({ firstName, lastName, middleName, state = 'FL', zip
  * exact first name, look in the client's area for that exact first name with the surname as one
  * part of a hyphenated / two-part last name. Those go first; the fuzzy hits stay as candidates.
  */
-async function areaSurnamePartMatches({ firstName, lastName, zip, state = 'FL' } = {}) {
+async function areaSurnamePartMatches({ firstName, lastName, zip, state = 'FL', extraLastNames } = {}) {
   const qf = String(firstName || '').toUpperCase().replace(/[^A-Z]/g, '');
-  const ql = String(lastName || '').toUpperCase().replace(/[^A-Z]/g, '');
+  const surnames = [lastName, ...(extraLastNames || [])]
+    .map((ln) => String(ln || '').toUpperCase().replace(/[^A-Z]/g, ''))
+    .filter((s, i, a) => s.length >= 2 && a.indexOf(s) === i);
   const z = String(zip || '').replace(/\D/g, '');
-  if (qf.length < 3 || ql.length < 2 || z.length < 3) return [];
+  if (qf.length < 3 || !surnames.length || z.length < 3) return [];
   const p = new URLSearchParams({
     version: '2.1', enumeration_type: 'NPI-1', state, first_name: qf, postal_code: `${z.slice(0, 3)}*`, limit: String(CMS_PAGE_LIMIT),
   });
@@ -462,7 +492,8 @@ async function areaSurnamePartMatches({ firstName, lastName, zip, state = 'FL' }
     const b = r.basic || {};
     if (String(b.first_name || '').toUpperCase() !== qf) return false;
     const parts = String(b.last_name || '').toUpperCase().split(/[\s-]+/).filter(Boolean);
-    return parts.length >= 2 && parts.includes(ql);
+    if (parts.length < 2) return false;
+    return surnames.some((ql) => parts.includes(ql) || parts.some((p2) => p2.startsWith(ql) || (ql.startsWith(p2) && p2.length >= 3)));
   });
 }
 
@@ -532,7 +563,16 @@ async function resolveNpiRecords({ doctorName = '', zip, state = 'FL', npi, limi
     attempts.push({ firstName: tokens[0], lastName: tokens.slice(1).join(' ') });
     attempts.push({ firstName: tokens[0], lastName: tokens.slice(-2).join(' ') });
     attempts.push({ firstName: tokens[0], lastName: tokens.slice(-2).join('-') });
+    // Changed / compound surnames: "Flavia Fairbanks Lima de Oliveira" is NPPES
+    // "FAIRBANKS RUANO" — retry middle+last as a compound, then the first surname part
+    // with a trailing wildcard (Theresa Chamberlain, 2026-12-04).
+    const firstSur = tokens.slice(1).find((t) => t && !SURNAME_PARTICLES.has(t.toLowerCase()));
+    if (firstSur && firstSur.length >= 3) {
+      attempts.push({ firstName: tokens[0], lastName: firstSur });
+      attempts.push({ firstName: tokens[0], lastName: `${firstSur}*` });
+    }
   }
+  const extraSurnames = compoundSurnameParts(tokens);
   const seen = new Set();
   let results = [];
   for (const attempt of attempts) {
@@ -540,11 +580,17 @@ async function resolveNpiRecords({ doctorName = '', zip, state = 'FL', npi, limi
     if (!attempt.lastName || seen.has(key)) continue;
     seen.add(key);
     results = await lookupByName({ ...attempt, zip, state, limit, specialty: askedSpecialty });
-    if (results.length && attempt.firstName && !hasExactFirstName(results, attempt.firstName)) {
-      const area = await areaSurnamePartMatches({ firstName: attempt.firstName, lastName: attempt.lastName, zip, state });
+    if (attempt.firstName && (!results.length || !hasExactFirstName(results, attempt.firstName))) {
+      const area = await areaSurnamePartMatches({
+        firstName: attempt.firstName,
+        lastName: attempt.lastName,
+        zip,
+        state,
+        extraLastNames: extraSurnames,
+      });
       if (area.length) {
         const ids = new Set(area.map((r) => r.number));
-        return [...rankResults(area, { zip, firstName: attempt.firstName, specialty: askedSpecialty }), ...results.filter((r) => !ids.has(r.number))].slice(0, Math.max(limit, area.length + 1));
+        return [...rankResults(area, { zip, firstName: attempt.firstName, middleName: parsed.middleName, specialty: askedSpecialty }), ...results.filter((r) => !ids.has(r.number))].slice(0, Math.max(limit, area.length + 1));
       }
     }
     if (results.length) return results;
@@ -553,7 +599,11 @@ async function resolveNpiRecords({ doctorName = '', zip, state = 'FL', npi, limi
   // trailing * after 2+ letters; the first name still has to agree.
   if (parsed.firstName) {
     const stems = [];
-    if (tokens.length >= 3) stems.push(tokens.slice(1).join(' '));
+    if (tokens.length >= 3) {
+      const firstSur = tokens.slice(1).find((t) => t && !SURNAME_PARTICLES.has(t.toLowerCase()));
+      if (firstSur) stems.push(firstSur);
+      stems.push(tokens.slice(1).join(' '));
+    }
     if (parsed.lastName) stems.push(parsed.lastName);
     for (const stem of [...new Set(stems)]) {
       if (stem.replace(/[^A-Za-z]/g, '').length < 2) continue;
@@ -655,6 +705,11 @@ async function suggestSimilarProviders({ doctorName = '', zip, state = 'FL', lim
   if (first) queries.push({ first_name: first, last_name: `${last.slice(0, 3)}*` });
   if (last.length >= 5) queries.push({ last_name: `${last.slice(0, 4)}*` });
   if (first && last.length >= 4) queries.push({ first_name: first, last_name: `${last.slice(0, 2)}*` });
+  const firstSur = compoundSurnameParts([parsed.firstName, parsed.middleName, parsed.lastName].filter(Boolean).join(' ').split(/\s+/))[0];
+  if (first && firstSur && firstSur.toUpperCase() !== last.toUpperCase()) {
+    queries.push({ first_name: first, last_name: firstSur });
+    queries.push({ first_name: first, last_name: `${firstSur}*` });
+  }
   const seen = new Set();
   const found = [];
   const dental = DENTAL_ASK_RE.test(String(doctorName || ''));
@@ -805,6 +860,11 @@ function sameNameCandidates(records, doctorName, zip, { max = 4, specialty } = {
     if (specHits.length === 1) return [];
     if (specHits.length >= 2) people = specHits;
   }
+  if (parsed.middleName) {
+    const midHits = people.filter((r) => middleNameAgrees(r, parsed.middleName));
+    if (midHits.length === 1) return [];
+    if (midHits.length >= 2) people = midHits;
+  }
   if (people.length < 2) return [];
   const isDent = (r) => /dentist/i.test((r.taxonomies || []).map((t) => t.desc || '').join(' ')) || DENTIST_CRED_RE.test(String(r.basic?.credential || ''));
   if (dentalHint && people.filter(isDent).length === 1) return [];
@@ -839,9 +899,16 @@ function selectNpiRecords(records, doctorName, zip, { specialty, max = 4 } = {})
     middleName: parsed.middleName,
     specialty: asked,
   });
-  const firstOk = parsed.firstName
+  let firstOk = parsed.firstName
     ? ranked.filter((r) => firstNameAgrees(r, parsed.firstName))
     : ranked;
+  // Typed middle name / initial: a unique full-name hit is auto-picked
+  // (Melissa Noelle Franco → DO 1023266319, not Melissa Franco PA).
+  if (parsed.middleName) {
+    const midHits = firstOk.filter((r) => middleNameAgrees(r, parsed.middleName));
+    if (midHits.length === 1) return { pick: midHits, ask: [] };
+    if (midHits.length >= 2) firstOk = midHits;
+  }
   const dentalHint = DENTAL_ASK_RE.test(String(doctorName || ''));
   const confirmWhich = /\bconfirm which one\b/i.test(String(doctorName || ''));
   const askOf = (recs, extra = {}) => medicalFirst(recs, zip).slice(0, max).map((r) => candidateFromRecord(r, extra));
@@ -867,6 +934,9 @@ function selectNpiRecords(records, doctorName, zip, { specialty, max = 4 } = {})
     if (pool.length >= 2) {
       const sameFirst = sameNameCandidates(pool, doctorName, zip);
       if (sameFirst.length >= 2) return { pick: [], ask: sameFirst };
+      // Compound / changed surname: two Fairbanks hits whose NPPES last is not the
+      // typed last (Oliveira) — ask, never auto-assign a different specialty.
+      if (parsed.middleName) return { pick: [], ask: askOf(pool, { sameName: true }) };
       return { pick: pool, ask: [] };
     }
     return { pick: ranked, ask: [] };
@@ -943,6 +1013,8 @@ module.exports = {
   rankResults,
   isNonProvider,
   firstNameAgrees,
+  middleNameAgrees,
+  compoundSurnameParts,
   lookupByNumber,
   lookupByName,
   lookupByOrganizationName,

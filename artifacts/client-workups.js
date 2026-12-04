@@ -532,8 +532,15 @@
   // never sent to the server, never queued behind a re-run still in flight (Yahoska, 2026-10-20 6:12 AM ET: "export"
   // sat under "Type the next question — it will queue…").
   function isBareExportAsk(text) {
-    return /^\s*(?:please\s+)?(?:export|download|send)?(?:\s+(?:it|this|that|the\s+(?:table|comparison|grid)))?(?:\s+(?:to|as|in))?\s*(?:excel|xlsx|pdf|export|spreadsheet)?\s*(?:please|pls)?[\s.!]*$/i.test(String(text || ''))
-      && /\b(?:export|excel|xlsx|pdf|download)\b/i.test(String(text || ''));
+    const t = String(text || '').trim();
+    if (!/\b(?:export|excel|xlsx|pdf|download|spreadsheet)\b/i.test(t)) return false;
+    // Plan / doctor edits still go to the server. Extra words around export
+    // ("please export this comparison for Theresa Chamberlain") stay on-page.
+    if (/\b(?:add|remove|drop|delete|replace|rerun|re-run)\b/i.test(t)
+      && /\b(?:dr\.?|doctor|plan|med|carrier|careplus)\b/i.test(t)) return false;
+    if (/\b(?:doctors?|drs?|providers?)\s*:/i.test(t)) return false;
+    if (/\b(?:meds?|medications?)\s*:/i.test(t)) return false;
+    return true;
   }
   // The finished background re-check (GET /chat/recheck/:id) as chat bubbles: a one-line header, the updated grid,
   // then its notes/questions (the same split as a normal reply).
