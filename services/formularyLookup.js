@@ -1118,7 +1118,7 @@ function missingStrengthCheck(query, concepts) {
       if (!brandWords.every((w) => hints.words.includes(w))) continue;
     }
     for (const t of traits.strengths) {
-      if (!real.some((r) => sameStrength(r, t))) real.push(t);
+      if (!real.some((r) => Number(r.value) === Number(t.value) && String(r.unit || '') === String(t.unit || ''))) real.push(t);
     }
   }
   if (!real.length) return null;
@@ -1126,13 +1126,25 @@ function missingStrengthCheck(query, concepts) {
   if (!missing.length) return null;
   const asked = missing[0];
   const v = Number(asked.value);
-  const same = real.filter((t) => t.unit === asked.unit).sort((a, b) => Number(a.value) - Number(b.value));
+  const unitOf = (t) => String((t && t.unit) || '').replace(/µg|ug/i, 'mcg').toLowerCase();
+  const askedU = unitOf(asked);
+  const sameNum = real.filter((t) => Number(t.value) === v && unitOf(t) !== askedU);
+  const same = real.filter((t) => unitOf(t) === askedU).sort((a, b) => Number(a.value) - Number(b.value));
   const typo = same.filter((t) => [v * 10, v / 10, v * 100].includes(Number(t.value)));
+  const askedMg = strengthInMg(asked);
+  const byConverted = [...real].sort((a, b) => {
+    const am = strengthInMg(a);
+    const bm = strengthInMg(b);
+    if (am == null || bm == null || askedMg == null) return 0;
+    return Math.abs(am - askedMg) - Math.abs(bm - askedMg);
+  });
   const near = [...same].sort((a, b) => Math.abs(Number(a.value) - v) - Math.abs(Number(b.value) - v));
   const nearest = [];
-  for (const t of [...typo, ...near]) if (!nearest.some((n) => sameStrength(n, t)) && nearest.length < 3) nearest.push(t);
+  for (const t of [...sameNum, ...typo, ...near, ...byConverted]) {
+    if (!nearest.some((n) => sameStrength(n, t)) && nearest.length < 3) nearest.push(t);
+  }
   const fmt = (t) => `${t.value} ${t.unit}`;
-  return { asked: fmt(asked), nearest: nearest.map(fmt), available: same.map(fmt) };
+  return { asked: fmt(asked), nearest: nearest.map(fmt), available: (same.length ? same : real).map(fmt) };
 }
 
 /** Query with the strength removed — the drug-level fallback for a strength that could not be matched. */
@@ -1144,12 +1156,27 @@ function withoutStrength(query) {
     .trim();
 }
 
+/** mg equivalent so 25 mcg === 0.025 mg (Levothyroxine). */
+function strengthInMg(s) {
+  if (!s) return null;
+  const n = Number(s.value);
+  if (!Number.isFinite(n)) return null;
+  const u = String(s.unit || '').replace(/µg|ug/i, 'mcg').toLowerCase();
+  if (u === 'mg') return n;
+  if (u === 'mcg') return n / 1000;
+  if (u === 'g') return n * 1000;
+  return null;
+}
+
 function sameStrength(a, b) {
-  if (Number(a.value) !== Number(b.value)) return false;
+  if (!a || !b) return !a && !b;
   const ua = String(a.unit || '').replace(/µg|ug/i, 'mcg');
   const ub = String(b.unit || '').replace(/µg|ug/i, 'mcg');
-  if (!ua || !ub) return true;
-  return ua === ub;
+  if (Number(a.value) === Number(b.value) && (!ua || !ub || ua === ub)) return true;
+  const am = strengthInMg(a);
+  const bm = strengthInMg(b);
+  if (am == null || bm == null) return false;
+  return Math.abs(am - bm) < 1e-9;
 }
 
 /**
@@ -2952,6 +2979,8 @@ module.exports = {
   _strengthVariantCache: strengthVariantCache,
   strengthsDiffer,
   missingStrengthCheck,
+  sameStrength,
+  strengthInMg,
   medicareGovQueryName,
   strengthNoteText,
   sunfireMapIsUndated,

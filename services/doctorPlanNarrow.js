@@ -1485,11 +1485,16 @@ function doctorListBefore(msgs, i, depth = 0) {
 }
 
 function comparisonFollowUp(messages) {
+  const msgs = Array.isArray(messages) ? messages : [];
+  const lastUserAt0 = msgs.map((m) => m && m.role).lastIndexOf('user');
+  const latest0 = lastUserAt0 >= 0 ? messageText(msgs[lastUserAt0]) : '';
+  // Export / Excel / PDF (even mixed with other words) never re-runs doctors
+  // (Theresa Chamberlain, 2026-12-04: every export turn logged "doctor corrections").
+  if (isExportAsk(latest0)) return null;
   const out = comparisonFollowUpRaw(messages);
   if (!out || !Array.isArray(out.doctors)) return out;
-  const msgs = Array.isArray(messages) ? messages : [];
-  const lastUserAt = msgs.map((m) => m && m.role).lastIndexOf('user');
-  const latest = lastUserAt >= 0 ? messageText(msgs[lastUserAt]) : '';
+  const lastUserAt = lastUserAt0;
+  const latest = latest0;
   const respelled = respelledDoctors(latest, out.doctors);
   const wkNpis = (workupFacts(msgs) || {}).npis || {};
   const npis0 = { ...wkNpis, ...(out.npis || {}) };
@@ -2852,6 +2857,29 @@ function lowestStrengthCost(strengths) {
 }
 
 /** "⚠️ tadalafil cost varies by strength — confirm dose" for every drug split by strength on a table plan. */
+/**
+ * Drug-level lookup succeeded but the typed strength is not a real product
+ * (Levothyroxine 25 mg vs 25 mcg). One short follow-up line — the cell still
+ * shows the looked-up tier / cost (Theresa Chamberlain, 2026-12-04).
+ */
+function impossibleStrengthNotes(drugs) {
+  const out = [];
+  for (const r of drugs || []) {
+    const note = (r && r.strengthNote)
+      || [...(r.lookups || []), ...Object.values(r.byPlanId || {})].map((l) => l && l.strengthNote).find(Boolean);
+    if (!note || !note.asked) continue;
+    const rows = [...(r.lookups || []), ...Object.values(r.byPlanId || {})];
+    const ok = rows.some((l) => l && l.verified && (l.tier != null || l.coverage === 'not_covered'));
+    if (!ok) continue;
+    const raw = String(r.inputName || r.drugName || drugNameOf(r) || 'this drug');
+    const askedRe = new RegExp('\\s*' + String(note.asked).replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '\\s*$', 'i');
+    const base = raw.replace(askedRe, '').replace(/\s+sodium\b/i, '').replace(/\s+/g, ' ').trim() || 'This drug';
+    const suggest = (note.nearest && note.nearest[0]) ? ` Did you mean ${note.nearest[0]}?` : '';
+    out.push(`${titleCase(base)} ${note.asked} isn't a real strength.${suggest}`);
+  }
+  return out;
+}
+
 function strengthNotes(drugs, planIds, opts = {}) {
   const askText = String(opts.askText || '');
   const hasDose = (s) => /\d\s*(?:mg|mcg|%|ml)\b/i.test(String(s || ''));
@@ -4305,13 +4333,30 @@ function oneStrengthCell(row, result, opts = {}) {
 
 const OTC_SUPPLEMENT_CELL = 'Not on this plan\'s formulary — OTC vitamin — see the plan\'s OTC allowance';
 
+function isExactProductAsk(name) {
+  const s = String(name || '');
+  if (/\d+(?:\.\d+)?\s*[\/-]\s*\d+(?:\.\d+)?/.test(s)) return true;
+  if (/\bhfa\b/i.test(s) && /\d+(?:\.\d+)?\s*(?:mcg|mg)\b/i.test(s)) return true;
+  return false;
+}
+
+function strengthLookupUnpriced(row, result) {
+  const note = (row && row.strengthNote) || (result && result.strengthNote);
+  if (!note) return false;
+  const name = (result && (result.inputName || result.drugName)) || (row && (row.drugName || row.query)) || '';
+  if (isExactProductAsk(name)) return true;
+  if (row && row.verified && (row.tier != null || row.coverage === 'not_covered')) return false;
+  return true;
+}
+
 function drugCell(row, unsureNotCovered, result, opts = {}) {
   const EXP = require('../artifacts/comparison-export.js');
   // Unresolved / typo'd names stay on the table as Confirm — never dropped, never a one-off 'check name' cell.
   if (result && result.nameCheck) return 'Confirm';
-  // Asked strength did not match a product: Confirm on that row. Never display a sibling
-  // product's tier as if it were the dose she entered (250/50 vs 50 mcg; 90 mcg HFA).
-  if ((row && row.strengthNote) || (result && result.strengthNote)) return 'Confirm';
+  // Combo / HFA exact-product miss: Confirm. A simple strength that fell back to a
+  // successful drug-level lookup (Levothyroxine 25 mg → T1 $0) keeps the tier — the
+  // "isn't a real strength" line is its own bubble (Theresa Chamberlain, 2026-12-04).
+  if (strengthLookupUnpriced(row, result)) return 'Confirm';
   if (!row) return R.UNCHECKED;
   if (Array.isArray(row.strengths) && row.strengths.length > 1) {
     // Every strength answered and covered (different cost / QL): the split is real information, keep it.
@@ -4341,7 +4386,7 @@ function drugCell(row, unsureNotCovered, result, opts = {}) {
     return unsureNotCovered ? 'Confirm' : 'Not covered';
   }
   if (row.verified && row.tier) {
-    return `${EXP.formatMedCell(row, null, { showQl: opts.showQl, drugName: (result && result.drugName) || '' })}${mixed}${unknown}`.replace(/\s+/g, ' ').trim();
+    return `${EXP.formatMedCell(row, null, { showQl: opts.showQl, drugName: (result && (result.inputName || result.drugName)) || (row && (row.drugName || row.query)) || '' })}${mixed}${unknown}`.replace(/\s+/g, ' ').trim();
   }
   if (/form_not_found/.test(String(row.reason || ''))) return `${R.NOT_CONFIRMED_CELL} (form not found)`;
   if (/medicare_gov_blocked/.test(String(row.reason || ''))) return 'medicare.gov blocked, retry in a few min';
@@ -4424,7 +4469,7 @@ function sameMedProduct(a, b) {
 
 function medRowPriced(r) {
   return [...(r.lookups || []), ...Object.values(r.byPlanId || {})].some(
-    (l) => l && l.verified && (l.tier != null || l.coverage === 'not_covered') && !l.strengthNote
+    (l) => l && l.verified && (l.tier != null || l.coverage === 'not_covered')
   );
 }
 
@@ -4686,6 +4731,7 @@ function renderedAnswerRaw(doctors, askText, opts = {}) {
   const twins = sel.named ? [] : (sel.sameNetwork || []).slice(0, 4).map((x) => `${x.plan.planId} = same doctor results as ${x.twin.planId}`);
   if (twins.length) follow.push(`Also checked: ${twins.join('; ')}.`);
   for (const l of extrasLines(sel)) follow.push(l);
+  for (const l of impossibleStrengthNotes(drugs)) follow.push(l);
   for (const f of (sel.flags || []).filter((x) => /confirmed at enrollment|^⚠️ Not offered in |^⚠️ [^:\n]+: no eligible plan|in Max's plan data|left out since you asked for|^Ranking left out |D-SNP\/C-SNP plans left out|no 2027 WellCare directory|want me to|C-SNP|Eliquis|over half the doctors unchecked/.test(x))) follow.push(f);
   for (const name of [...String(askText || '').matchAll(/^Which plan:\s*(.+?)\.?$/gm)].map((m) => m[1].replace(/\.$/, '').trim()).filter(Boolean)) {
     follow.push(`⚠️ Which ${name} plan?`);
@@ -4847,6 +4893,12 @@ function dropDanglingListLines(text) {
       while (j < lines.length && !lines[j].trim()) j += 1;
       if (j >= lines.length || !LIST_ITEM_RE.test(lines[j])) continue;
     }
+    // A header ending in ":" whose list items were filtered out (export fluff).
+    if (/:\s*$/.test(l.trim()) && !LIST_ITEM_RE.test(l) && l.trim().length < 90 && !/https?:\/\//i.test(l)) {
+      let j = i + 1;
+      while (j < lines.length && !lines[j].trim()) j += 1;
+      if (j >= lines.length || !LIST_ITEM_RE.test(lines[j])) continue;
+    }
     out.push(l);
   }
   return dropEmptySectionHeaders(out.join('\n'));
@@ -4875,6 +4927,8 @@ const MODEL_DOCTOR_MATCH_RE = /no exact match|did you mean|closest(?: real)? (?:
  * Server-rendered table first, then at most a few short lines of the model's own notes. Any
  * table, legend or per-doctor bullet the model wrote is dropped — the rendered table is the answer.
  */
+const EXPORT_FLUFF_RE = /I can'?t create (?:the )?(?:file|excel|pdf)|refresh the page and ask again|cannot (?:generate|create|export) (?:an? )?(?:excel|pdf|spreadsheet|file)|I don'?t (?:have a way to|generate) (?:export|excel|pdf)|do not have a way to (?:create|generate|export)|I(?:'m| am) (?:not able|unable) to (?:create|generate|export)|here(?:'s| is) what you can do|download it yourself/i;
+
 function selectModelNotes(blob, rendered) {
   const rowNames = [...String(rendered || '').matchAll(/^\| ([^|]+?) \|/gm)].map((m) => m[1].trim())
     .filter((n) => !/^(Doctor|Drug|Med|\*\*Doctors\*\*|---)/i.test(n))
@@ -4890,6 +4944,7 @@ function selectModelNotes(blob, rendered) {
     if (/^(?:#+\s*)?\**\s*(?:medications?|meds|medicamentos?|medicinas?)\b[^|?]{0,50}$/i.test(t)) return false;
     if (!serverMeds && /^[❔✅❌]/u.test(t)) return false;
     if (/do you want the benefits or the excel\/?pdf export/i.test(t)) return false;
+    if (EXPORT_FLUFF_RE.test(t)) return false;
     if (/Want this comparison as Excel or PDF/i.test(t) || /Show quantity limits\?/i.test(t)) return false;
     if (/Continuing from structured facts only/i.test(t)) return false;
     if (/^The original request named\b/i.test(t)) return false;
@@ -4911,6 +4966,25 @@ function selectModelNotes(blob, rendered) {
     });
   notes.sort((a, b) => Number(/\?\s*$/.test(b.trim())) - Number(/\?\s*$/.test(a.trim())));
   return notes.slice(0, 2);
+}
+
+/** Export / Excel / PDF ask — even mixed with other words (Theresa Chamberlain, 2026-12-04). */
+function isExportAsk(text) {
+  const t = String(text || '');
+  if (!/\b(?:export|excel|xlsx|spreadsheet)\b/i.test(t) && !/\bpdf\b/i.test(t)) return false;
+  if (/\b(?:doctors?|drs?|providers?)\s*:/i.test(t) && /\b(?:meds?|medications?)\s*:/i.test(t)) return false;
+  return true;
+}
+
+function exportReplyLine(messages) {
+  const msgs = Array.isArray(messages) ? messages : [];
+  let who = '';
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    const t = messageText(msgs[i]);
+    const m = t.match(/^Client:\s*(.+)$/m);
+    if (m) { who = m[1].trim(); break; }
+  }
+  return `Got it — here's the side-by-side export for ${who || 'this comparison'}. Click Excel or PDF below.`;
 }
 
 function enforceRenderedTable(replyText, rendered) {
@@ -4995,6 +5069,8 @@ module.exports = {
   removedByClauses,
   renderedAnswer,
   enforceRenderedTable,
+  isExportAsk,
+  exportReplyLine,
   planNamesInAsk,
   dropDanglingListLines,
   noteFitsGrid,
@@ -5072,6 +5148,7 @@ module.exports = {
   confirmedDuplicateRemovals,
   doctorCoreWords,
   strengthNotes,
+  impossibleStrengthNotes,
   medsLegendFor,
   medsHaveQuantityLimits,
   rowHasQuantityLimit,

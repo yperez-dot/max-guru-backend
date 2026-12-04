@@ -2,7 +2,7 @@
 const { TOOLS, processTool } = require('./claude');
 const { callAnthropic } = require('./anthropicChat');
 const { countImagesInMessages, normalizeMessages } = require('./chatImages');
-const { fallbackAnswer, narrowingAnswered, comparisonAskText, comparisonFollowUp, enforceRenderedTable, enforceImplantAnswer, implantCoverageAnswer, sameDoctorName, looseSameDoctor } = require('./doctorPlanNarrow');
+const { fallbackAnswer, narrowingAnswered, comparisonAskText, comparisonFollowUp, enforceRenderedTable, enforceImplantAnswer, implantCoverageAnswer, sameDoctorName, looseSameDoctor, isExportAsk, exportReplyLine } = require('./doctorPlanNarrow');
 const { conversationAskText } = require('./planYear');
 const {
   shouldAutoLookupComparisonSob,
@@ -372,6 +372,11 @@ async function passThroughChat({ system, messages, processToolFn, deadlineMs }) 
         'Required THEI 2027 grid implant coverage. Copy this side-by-side. Do not auto-add the extra county plans; offer to add them. Never say only one plan covers implants when others in the county do.\n'
         + implantNote,
     });
+  }
+  const lastUserAt = messages.map((m) => m && m.role).lastIndexOf('user');
+  const latestUser = lastUserAt >= 0 ? userPlainText([messages[lastUserAt]]) : '';
+  if (isExportAsk(latestUser)) {
+    return chatResult({ lastData: {}, text: exportReplyLine(messages), collectedToolResults, usageCalls, deadlineHit: false });
   }
   const followUp = comparisonFollowUp(messages);
   if (followUp && toolTimeLeft() >= 15000) {

@@ -1432,7 +1432,15 @@
    */
   function formatMedCell(status, plan, opts) {
     if (!status || !status.verified) return "Confirm";
-    if (status.strengthNote || status.tierScope === "drug_level") return "Confirm";
+    const askedName = (opts && opts.drugName) || status.drugName || status.query || "";
+    const exactProduct = /\d+(?:\.\d+)?\s*[\/-]\s*\d+(?:\.\d+)?/.test(askedName)
+      || (/\bhfa\b/i.test(askedName) && /\d+(?:\.\d+)?\s*(?:mcg|mg)\b/i.test(askedName));
+    // Combo / HFA exact-product miss stays Confirm (never a sibling tier).
+    // A simple unmatched strength with a verified drug-level tier prints that
+    // tier — the "isn't a real strength" note is a chat bubble.
+    if (status.strengthNote || status.tierScope === "drug_level") {
+      if (exactProduct || !(status.tier || status.coverage === "not_covered")) return "Confirm";
+    }
     const insulin = isInsulinDrug((opts && opts.drugName) || status.drugName || status.query || "");
     if (status.coverage === "not_covered") {
       if (insulin && !insulinBookVerified(status.source)) return "⚠️ confirm in Sunfire";

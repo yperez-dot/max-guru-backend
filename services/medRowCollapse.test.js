@@ -197,11 +197,18 @@ describe('Excel export uses the same rows and cells as chat', () => {
     assert.match(String(vals.screen['H5420-001']), /unchecked|Confirm/i);
   });
 
-  it('formatMedCell does not print a drug-level tier for an unmatched strength', () => {
+  it('formatMedCell keeps Confirm when an unmatched exact product has no priced tier', () => {
     assert.equal(exp.formatMedCell({
-      verified: true, coverage: 'covered', tier: 3, costShare: '$0',
+      verified: false,
       strengthNote: { asked: '250/50', nearest: ['50 mcg'] },
     }), 'Confirm');
+  });
+
+  it('formatMedCell prints a verified drug-level tier for a simple unmatched strength', () => {
+    assert.equal(exp.formatMedCell({
+      verified: true, coverage: 'covered', tier: 1, costShare: '$0',
+      strengthNote: { asked: '25 mg', nearest: ['25 mcg'] },
+    }), 'T1 $0');
   });
 });
 
