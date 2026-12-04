@@ -138,9 +138,9 @@ describe('one product is one meds-table row', () => {
       lookups: [{ ...row }],
       byPlanId: { 'H5420-001': row },
     };
-    assert.equal(N.drugCell(row, false, r), 'Confirm');
+    assert.equal(N.drugCell(row, false, r), R.NOT_CONFIRMED_CELL);
     const table = N.medsTable([r], [{ planId: 'H5420-001', name: 'UHC MedicareMax' }]);
-    assert.match(table, /Confirm/);
+    assert.match(table, /not confirmed/i);
     assert.doesNotMatch(table, /T3 \$0/);
   });
 });
@@ -194,14 +194,14 @@ describe('Excel export uses the same rows and cells as chat', () => {
     assert.equal(dapa.screen['H5420-001'], 'T3 $25');
     const vals = payload.drugs.find((d) => /valsartan/i.test(d.name));
     assert.match(vals.name, /160/);
-    assert.match(String(vals.screen['H5420-001']), /unchecked|Confirm/i);
+    assert.match(String(vals.screen['H5420-001']), /unchecked|not confirmed/i);
   });
 
-  it('formatMedCell keeps Confirm when an unmatched exact product has no priced tier', () => {
+  it('formatMedCell keeps Not confirmed when an unmatched exact product has no priced tier', () => {
     assert.equal(exp.formatMedCell({
       verified: false,
       strengthNote: { asked: '250/50', nearest: ['50 mcg'] },
-    }), 'Confirm');
+    }), 'Not confirmed');
   });
 
   it('formatMedCell prints a verified drug-level tier for a simple unmatched strength', () => {

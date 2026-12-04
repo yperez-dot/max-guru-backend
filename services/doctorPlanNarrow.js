@@ -1319,7 +1319,12 @@ function drugSpellingQuestions(drugs, askText) {
       skip.add(key);
       continue;
     }
-    if (!check || (check.status !== 'ambiguous' && check.status !== 'not_found') || !sug) continue;
+    if (!check || (check.status !== 'ambiguous' && check.status !== 'not_found')) continue;
+    if (!sug) {
+      if (!/couldn't match|check the spelling/i.test(blob)) asked.push(`I couldn't match "${raw}" to a drug name. Check the spelling?`);
+      skip.add(key);
+      continue;
+    }
     if (new RegExp(`Did you mean[\\s\\S]{0,40}\\b${esc(sug)}\\b[\\s\\S]{0,40}${esc(raw)}`, 'i').test(blob)) continue;
     if (new RegExp(`\\b${esc(raw)}\\b[\\s\\S]{0,60}\\b${esc(sug)}\\b`, 'i').test(blob)
       && /\b(?:yes|yeah|yep|correct|right|is|=|→|->|mapped|confirmed)\b/i.test(blob)) continue;
@@ -2626,14 +2631,16 @@ function unknownCell(d, carrier) {
   if (status === 'error') return R.UNCHECKED;
   if (status === 'not_found') return R.NOT_CONFIRMED_CELL;
   if (!carrier || NO_LIVE_DIRECTORY.includes(carrier)) return R.UNCHECKED;
+  const re = PENDING_FOR[carrier];
+  // Still answering at the deadline (pending) is a timeout — show ⏱, never a silent ❔ (Zaida / CCOS-48).
+  if (re && (d.pending || []).some((p) => re.test(String(p)))) return R.TIMED_OUT_CELL;
+  const net = (d.networks || []).find((x) => carrierKey(x.carrier) === carrier || (re && re.test(String(x.carrier || ''))));
+  if (net && (net.status === 'timeout' || net.error === 'timeout')) return R.TIMED_OUT_CELL;
   if (carrier === 'Solis' && !solisChecked(d)) return R.UNCHECKED;
   if (carrier === 'CarePlus' && !careplusChecked(d)) return R.UNCHECKED;
   if (!carrierWasAttempted(d, carrier)) return R.UNCHECKED;
   // No lookup ran for this carrier (skipped, no directory, never started) → unchecked, not "not confirmed".
   if (!carrierCheckRan(d, carrier)) return R.UNCHECKED;
-  const re = PENDING_FOR[carrier];
-  // Still answering at the deadline (pending) is a timeout; a directory that failed is unchecked.
-  if (re && (d.pending || []).some((p) => re.test(String(p)))) return R.TIMED_OUT_CELL;
   if (re && (d.failed || []).some((p) => re.test(String(p)))) return R.UNCHECKED;
   if (carrier === 'Wellcare') return R.WELLCARE_CELL;
   return R.NOT_CONFIRMED_CELL;
@@ -2648,12 +2655,21 @@ function unknownCell(d, carrier) {
  * different person ("Ian Del Conde" → Cesar A Conde, "Carlos Sosa" → Amanda C Sosa);
  * '' — fine (or nothing was matched).
  */
+function uniqueLastNameMatch(d) {
+  if (!d || !d.npi || !d.doctorName) return false;
+  const count = Number(d.npiCandidateCount);
+  if (Number.isFinite(count) && count > 1) return false;
+  return true;
+}
+
 function identityIssue(d) {
   if (!d || !d.doctorName || !['done', 'partial'].includes(d.status)) return '';
   // Looked up by the NPI saved on her workup / that she confirmed: that IS the confirmed match — never ask again
   // (Gerry Cabrera, 2026-10-19: "Abilio Armando Coello (NPI 1720081037) is correct", then asked again two turns later).
   if (d.requestedNpi && d.npi && String(d.requestedNpi) === String(d.npi)) return '';
-  if (lastNameOnly(d)) return 'last_name';
+  // Last-name-only: auto-accept a unique specialty/location-consistent match (Zaida: Margolis, Dabus).
+  // Ask only when there are multiple real matches.
+  if (lastNameOnly(d)) return uniqueLastNameMatch(d) ? '' : 'last_name';
   // A directory listed the same name + specialty under a different NPI than the one we resolved —
   // that is not proof of Out (Maritza Paredes / Anthony Gonzalez CRNA vs surgeon, 2026-12-03).
   if (d.directoryAlias && d.directoryAlias.npi && String(d.directoryAlias.npi) !== String(d.npi || '')) return 'confirm';
@@ -4351,12 +4367,12 @@ function strengthLookupUnpriced(row, result) {
 
 function drugCell(row, unsureNotCovered, result, opts = {}) {
   const EXP = require('../artifacts/comparison-export.js');
-  // Unresolved / typo'd names stay on the table as Confirm — never dropped, never a one-off 'check name' cell.
-  if (result && result.nameCheck) return 'Confirm';
+  // Unresolved / typo'd names stay on the table as not confirmed — the "Did you mean" ask is one follow-up bubble.
+  if (result && result.nameCheck) return R.NOT_CONFIRMED_CELL;
   // Combo / HFA exact-product miss: Confirm. A simple strength that fell back to a
   // successful drug-level lookup (Levothyroxine 25 mg → T1 $0) keeps the tier — the
   // "isn't a real strength" line is its own bubble (Theresa Chamberlain, 2026-12-04).
-  if (strengthLookupUnpriced(row, result)) return 'Confirm';
+  if (strengthLookupUnpriced(row, result)) return R.NOT_CONFIRMED_CELL;
   if (!row) return R.UNCHECKED;
   if (Array.isArray(row.strengths) && row.strengths.length > 1) {
     // Every strength answered and covered (different cost / QL): the split is real information, keep it.
@@ -4383,7 +4399,7 @@ function drugCell(row, unsureNotCovered, result, opts = {}) {
         drugName: (result && (result.drugName || result.inputName)) || (row && (row.drugName || row.query)) || '',
       });
     }
-    return unsureNotCovered ? 'Confirm' : 'Not covered';
+    return unsureNotCovered ? R.NOT_CONFIRMED_CELL : 'Not covered';
   }
   if (row.verified && row.tier) {
     return `${EXP.formatMedCell(row, null, { showQl: opts.showQl, drugName: (result && (result.inputName || result.drugName)) || (row && (row.drugName || row.query)) || '' })}${mixed}${unknown}`.replace(/\s+/g, ' ').trim();
@@ -4410,10 +4426,10 @@ function strengthInLabel(label, cells) {
   return { label: `${label} ${prefixed[0][1].replace(/\s+/g, ' ')}`, cells: out };
 }
 
-/** The drug column: the corrected name shown as a correction, an unclear name as a question. */
+/** The drug column: the corrected name shown as a correction. Unclear names stay as typed — the ask is one follow-up bubble. */
 function drugLabel(r, name) {
   const nc = r && r.nameCheck;
-  if (nc) return nc.suggestion ? `❓ '${nc.input}' — did you mean ${nc.suggestion}?` : `❓ '${nc.input}' — not a drug name RxNorm knows, check spelling`;
+  if (nc) return titleCase(nc.input || name);
   if (r && r.nameCorrection) {
     const rest = name.toLowerCase().startsWith(r.nameCorrection.to.toLowerCase()) ? name.slice(r.nameCorrection.to.length).trim() : '';
     const shown = `${r.nameCorrection.to}${rest ? ` ${rest}` : ''}`;
@@ -4748,6 +4764,9 @@ function renderedAnswerRaw(doctors, askText, opts = {}) {
   for (const q of planRemovalQuestions(askText)) follow.push(`⚠️ ${q}`);
   for (const q of drugSpellingQuestions(drugs, askText)) follow.push(q);
   for (const q of duplicateQuestions(doctors)) follow.push(q);
+  if ((doctors || []).some((d) => d && d.medicareGovNoProviderCoverage)) {
+    follow.push('⚠️ medicare.gov has no provider listings for this ZIP / plan year — In/Out for some plans is from the carrier directory only.');
+  }
   // Named plans + a doctor with no exact match: the question and its candidates come from the server, never a
   // model paraphrase ("Are Sandman and Taub the providers below?" with nothing below — Robert and Andrea, 2026-10-19).
   if (sel.doctorQuestion) follow.push(sel.doctorQuestion);
@@ -5136,6 +5155,7 @@ module.exports = {
   batchSummaryForModel,
   gridTable,
   identityIssue,
+  unknownCell,
   isDentalProvider,
   doctorIsOrg,
   countsOf,

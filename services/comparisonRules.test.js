@@ -66,9 +66,8 @@ describe('the bug-report client (fallback reply)', () => {
   });
 
   it('rule 6: counts are "X in · Y out · Z unchecked / not confirmed", never X/7', () => {
-    // Yavagal / Krajewski are unconfirmed last-name matches → not counted until she confirms.
-    // Their cells read "❔ not confirmed", so the count row says not confirmed too (Enrique Soley, 2026-10-07).
-    assert.match(text, /\| \*\*Doctors\*\* \| \*\*2 in · 2 not in network · 3 not confirmed\*\* \|/);
+    // Unique last-name matches (Yavagal / Krajewski) count; only Mortyko stays not confirmed (Zaida / CCOS-48).
+    assert.match(text, /\| \*\*Doctors\*\* \| \*\*3 in · 3 not in network · 1 not confirmed\*\* \|/);
     assert.doesNotMatch(text, /\b\d\/7\b/);
   });
 
@@ -87,11 +86,12 @@ describe('the bug-report client (fallback reply)', () => {
     assert.doesNotMatch(text, /unchecked = never checked/);
   });
 
-  it('rule 10: doctors as matched (full name + NPI); last-name-only asks flagged and confirmed', () => {
-    assert.match(text, /\| Dileep R Yavagal \(asked: Yavagal\) · NPI 1000000005 ⚠️ confirm match \| ❔ not confirmed \|/);
+  it('rule 10: doctors as matched (full name + NPI); unique last-name matches count without a confirm ask', () => {
+    assert.match(text, /\| Dileep R Yavagal \(asked: Yavagal\) · NPI 1000000005 \|/);
+    assert.doesNotMatch(text, /Yavagal[^\n]*⚠️ confirm match/);
     assert.match(text, /Ian Del Conde · NPI 1000000001/);
     assert.doesNotMatch(text, /M\.D\./);
-    assert.match(text, /Confirm the doctor match \(their In\/Out stays ❔ not confirmed until you do\): Yavagal → Dileep R Yavagal \(NPI 1000000005\); Krajewski → Karol Krajewski/);
+    assert.doesNotMatch(text, /Confirm the doctor match[^\n]*Yavagal/);
   });
 
   it('rule 11: Eliquis flags possible C-SNP eligibility, never assumed', () => {

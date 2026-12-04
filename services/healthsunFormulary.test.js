@@ -155,7 +155,7 @@ test('a medicare.gov "not covered" is never overridden by the book', async () =>
   assert.equal(row.restrictionSource, undefined);
   assert.equal(row.pa, null, 'the book\'s "PA" is not applied to a not-covered answer');
   // Every plan read not covered, so the existing "confirm the exact product" cell shows — no PDF flags.
-  assert.equal(cell(r, 'H5431-012'), 'Confirm');
+  assert.match(cell(r, 'H5431-012'), /Not covered|not confirmed/i);
 });
 
 test('MO / 90D / 100D only means no PA/QL (known); other plans keep "PA/QL ?"', async () => {

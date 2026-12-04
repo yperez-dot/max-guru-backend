@@ -193,7 +193,7 @@ describe('6. Doctor rows are name + NPI unless identity is in doubt', () => {
     const plain = N.doctorLabel(doc('Ian Del Conde', { doctorName: 'IAN DEL CONDE', npi: '1000000001', specialty: 'Cardiology' }));
     assert.match(plain, /Ian Del Conde · NPI 1000000001/);
     assert.doesNotMatch(plain, /Cardiology/);
-    const flagged = N.doctorLabel(doc('Yavagal', { doctorName: 'DILEEP R YAVAGAL', npi: '1000000005', specialty: 'Interventional Cardiology' }));
+    const flagged = N.doctorLabel(doc('Yavagal', { doctorName: 'DILEEP R YAVAGAL', npi: '1000000005', specialty: 'Interventional Cardiology', npiCandidateCount: 3 }));
     assert.match(flagged, /⚠️ confirm match/);
     assert.match(flagged, /Interventional/);
   });

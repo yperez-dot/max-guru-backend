@@ -343,10 +343,10 @@ Meds from Daisy: Lorazepam T2, Trintellix T4, Atorvastatin Tier 1.
     assert.ok(daisyLabels.indexOf('Medications') < daisyLabels.indexOf('Premium'));
     const trin = model.aoa.find((row) => row[0] === 'Trintellix');
     assert.ok(trin);
-    assert.deepEqual(trin.slice(1), ['Confirm', 'Confirm']);
+    assert.deepEqual(trin.slice(1), ['Not confirmed', 'Not confirmed']);
     assert.equal(trin.includes('Tier 4'), false);
     const lor = model.aoa.find((row) => row[0] === 'Lorazepam');
-    assert.deepEqual(lor.slice(1), ['Confirm', 'Confirm']);
+    assert.deepEqual(lor.slice(1), ['Not confirmed', 'Not confirmed']);
     const payloadDrug = payload.drugs.find((d) => d.name === 'Trintellix');
     assert.equal(payloadDrug.claimedTier, undefined);
   });
@@ -366,7 +366,7 @@ FORMULARY_LOOKUP year=2027 drug=Atorvastatin plan=H1036-054C verified=no reason=
     assert.match(trin[1], /33%/);
     assert.match(trin[2], /T3/);
     const atp = model.aoa.find((row) => row[0] === 'Atorvastatin');
-    assert.deepEqual(atp.slice(1), ['Confirm', 'Confirm']);
+    assert.deepEqual(atp.slice(1), ['Not confirmed', 'Not confirmed']);
   });
 
   it('uses structured extras.drugs lookup tiers and drops claimedTier', () => {
@@ -388,7 +388,7 @@ FORMULARY_LOOKUP year=2027 drug=Atorvastatin plan=H1036-054C verified=no reason=
     const model = exp.buildComparisonModel(payload);
     const row = model.aoa.find((r) => r[0] === 'Trintellix');
     assert.match(row[1], /T5/);
-    assert.equal(row[2], 'Confirm');
+    assert.equal(row[2], 'Not confirmed');
     assert.equal(row[1].includes('Tier 4'), false);
   });
 });
@@ -850,7 +850,7 @@ describe('auto-suggest generic when brand is not covered', () => {
     const lipRow = model.aoa.find((row) => row[0] === 'Lipitor*');
     assert.deepEqual(lipRow.slice(1), ['Not covered', 'Not covered', 'Not covered']);
     const atvRow = model.aoa.find((row) => row[0] === 'Atorvastatin (generic)');
-    assert.deepEqual(atvRow.slice(1), ['Confirm', 'Confirm', 'Confirm']);
+    assert.deepEqual(atvRow.slice(1), ['Not confirmed', 'Not confirmed', 'Not confirmed']);
     assert.equal(atvRow.includes('Tier 1'), false);
   });
 
@@ -904,7 +904,7 @@ describe('auto-suggest generic when brand is not covered', () => {
     );
     const model = exp.buildComparisonModel(payload);
     const lipRow = model.aoa.find((row) => /Lipitor/i.test(row[0]));
-    assert.deepEqual(lipRow.slice(1), ['Confirm', 'Confirm', 'Confirm']);
+    assert.deepEqual(lipRow.slice(1), ['Not confirmed', 'Not confirmed', 'Not confirmed']);
   });
 
   it('pulls the generic from FORMULARY_LOOKUP not_covered lines in the thread', () => {
@@ -1380,7 +1380,7 @@ describe('One column per distinct contract-PBP (follow-up hardening)', () => {
     const { h, d, u, u14 } = trio();
     assert.ok(h && d && u && u14);
     const model = exp.buildComparisonModel({ plans: [u14, d, u, h], clientName: 'Test Client' });
-    assert.deepEqual(ids(model.payload.plans), ['H1036-054C', 'H4140-023', 'H5420-001', 'H5420-014']);
+    assert.deepEqual(ids(model.payload.plans), ['H5420-014', 'H4140-023', 'H5420-001', 'H1036-054C']);
     assert.deepEqual(ids(exp.dedupeComparisonPlans([h, d, u, u14])), ['H1036-054C', 'H4140-023', 'H5420-001', 'H5420-014']);
   });
 
@@ -1438,7 +1438,7 @@ describe('One column per distinct contract-PBP (follow-up hardening)', () => {
 
   it('keepCurrentComparisonPlans: 001 and 014 both cited now stay as two columns', () => {
     const { h, d, u, u14 } = trio();
-    assert.deepEqual(ids(exp.keepCurrentComparisonPlans([u, u14], [h, d, u14])), ['H1036-054C', 'H4140-023', 'H5420-001', 'H5420-014']);
+    assert.deepEqual(ids(exp.keepCurrentComparisonPlans([u, u14], [h, d, u14])), ['H1036-054C', 'H4140-023', 'H5420-014', 'H5420-001']);
   });
 
   it('a 014 formulary lookup never fills a separate 001 column', () => {

@@ -128,7 +128,7 @@ const BATCH_MAX_DOCTORS = Number(process.env.MAX_PROVIDER_BATCH_MAX || 12);
 const CARRIER_CONCURRENCY = Number(process.env.MAX_PROVIDER_CARRIER_CONCURRENCY || 8);
 const SUNFIRE_TIMEOUT_MS = Number(process.env.MAX_SUNFIRE_PROVIDER_DOCTOR_TIMEOUT_MS || 6000);
 const CACHE_TTL_MS = Number(process.env.MAX_PROVIDER_CACHE_MS || 30 * 60 * 1000);
-const DEFAULT_BUDGET_MS = 60_000;
+const DEFAULT_BUDGET_MS = 90_000;
 
 const NOT_CONFIRMED = 'NOT CONFIRMED';
 // Log every directory answer (status + hit count) — set MAX_DIRECTORY_DEBUG=1 on Railway.
@@ -264,6 +264,19 @@ function cacheSet(key, value) {
     const oldest = cache.keys().next().value;
     cache.delete(oldest);
   }
+}
+
+/** 30-min cache stores only complete lookups — never a partial / timeout snapshot (Zaida / CCOS-48). */
+function lookupResultComplete(result) {
+  if (!result || result.status !== 'done') return false;
+  const s = result.structured || {};
+  if ((s.pending || []).length) return false;
+  if (s.status && s.status !== 'done') return false;
+  const nets = s.networks || [];
+  if (nets.some((n) => n && (n.status === 'timeout' || n.status === 'pending'))) return false;
+  const timeoutErr = (res) => res && res.error === 'timeout';
+  if (nets.some((n) => timeoutErr(n))) return false;
+  return true;
 }
 
 function clearProviderCache() {
@@ -716,6 +729,7 @@ function formatDoctorText({ doctorName, zip, planYear, providerResults, sunfire,
  */
 function guestCheckStatus(res) {
   if (!res) return 'unchecked';
+  if (res.error === 'timeout') return 'timeout';
   if (res.error) return 'failed';
   return res.inNetwork ? 'in_network' : 'checked';
 }
@@ -739,12 +753,14 @@ function structuredFor(doctorName, providerResults, { status, sunfireLabels = []
   const guestEntry = (label, res) => ({
     carrier: label,
     inNetwork: Boolean(res?.inNetwork),
-    status: res?.error ? 'failed' : (res?.inNetwork ? 'in_network' : 'checked'),
+    status: guestCheckStatus(res),
+    error: res?.error || '',
     plans: res?.plans || [],
     outOfNetworkPlans: res?.outOfNetworkPlans || [],
     year: res?.year || UHC_PLAN_YEAR,
     bothSourcesMiss: Boolean(res?.bothSourcesMiss),
     medicareGovBlocked: Boolean(res?.medicareGovBlocked),
+    medicareGovNoProviderCoverage: Boolean(res?.medicareGovNoProviderCoverage),
     source: res?.source || '',
     planLevelOnly: Boolean(res?.planLevelOnly),
   });
@@ -840,6 +856,15 @@ function structuredFor(doctorName, providerResults, { status, sunfireLabels = []
       guestEntry(HUMANA_PLAN_LABEL, firstProvider.humanaResult),
     ],
   };
+  out.medicareGovNoProviderCoverage = Boolean(
+    firstProvider.uhcResult?.medicareGovNoProviderCoverage
+    || firstProvider.humanaResult?.medicareGovNoProviderCoverage
+    || firstProvider.careplusResult?.medicareGovNoProviderCoverage
+    || firstProvider.healthsunResult?.medicareGovNoProviderCoverage
+    || firstProvider.doctorsResult?.medicareGovNoProviderCoverage
+    || firstProvider.solisResult?.medicareGovNoProviderCoverage
+    || (out.networks || []).some((n) => n && n.medicareGovNoProviderCoverage)
+  );
   const carriersIn = out.networks.filter((n) => n.inNetwork).map((n) => n.carrier);
   for (const label of sunfireLabels) {
     const carrier = (String(label).match(/\(([^()]+)\)\s*$/) || [])[1];
@@ -875,7 +900,8 @@ function pendingResult(doctorName, why) {
 
 /**
  * Look up one doctor. Resolves by `deadlineAt` at the latest — with whatever
- * finished — and lets the unfinished work continue into the cache.
+ * finished. Incomplete snapshots are not stored in the 30-min cache; the in-flight
+ * promise can still finish and then cache the complete result.
  */
 /** Sunfire county FIPS for the client's ZIP (was hardcoded Miami-Dade, so Broward clients were searched in the wrong county). */
 function sunfireCountyForZip(zip) {
@@ -907,6 +933,7 @@ function decorateDoctorResult(result, { records, picked, askedSpecialty, rawName
   if (!result || !result.structured) return result;
   const structured = result.structured;
   if (askedSpecialty && !structured.requestedSpecialty) structured.requestedSpecialty = askedSpecialty;
+  if (Array.isArray(records) && records.length) structured.npiCandidateCount = records.length;
   if (typedNpi || structured.status === 'not_found') return result;
   const pickedNpi = (picked && picked.npi) || structured.npi;
   const hits = [];
@@ -1069,18 +1096,20 @@ async function lookupDoctor(input, { deadlineAt, npiCap = SINGLE_NPI_CAP, useCac
   })();
 
   const settled = full.then((result) => {
-    if (useCache && result && result.status !== 'timeout') {
+    if (useCache && lookupResultComplete(result)) {
       cacheSet(key, { value: result });
       // Alias by NPI and by the official NPPES name, so a reopened workup that
       // lists "HOWARD BUSH M.D." or passes npi= hits the same finished lookup.
       const s0 = result.structured || {};
-      if (result.status === 'done') {
-        for (const alias of [{ npi: s0.npi }, { doctorName: s0.doctorName }]) {
-          if (!alias.npi && !alias.doctorName) continue;
-          const k = cacheKey({ ...alias, zip, year: planYear, planId: planKey });
-          if (k !== key) cacheSet(k, { value: result });
-        }
+      for (const alias of [{ npi: s0.npi }, { doctorName: s0.doctorName }]) {
+        if (!alias.npi && !alias.doctorName) continue;
+        const k = cacheKey({ ...alias, zip, year: planYear, planId: planKey });
+        if (k !== key) cacheSet(k, { value: result });
       }
+    } else if (useCache) {
+      // Incomplete / timeout results must not linger as a resolved inflight promise
+      // (Zaida: the 30-min cache stored Humana/Aetna left unchecked).
+      cache.delete(key);
     }
     return result;
   }, (err) => {
@@ -1230,7 +1259,7 @@ async function lookupProviderNetwork(toolInput = {}, context = {}) {
   });
   const deadlineAt = Number(context.deadlineAt) > 0
     ? Number(context.deadlineAt)
-    : Date.now() + (Number(context.remainingMs) > 0 ? Math.max(3000, Number(context.remainingMs) - 5000) : DEFAULT_BUDGET_MS);
+    : Date.now() + (Number(context.remainingMs) > 0 ? Math.max(20_000, Number(context.remainingMs) - 2000) : DEFAULT_BUDGET_MS);
   if (!doctors.length) {
     return 'lookup_provider_network needs doctorName, npi, or doctors[]. Nothing was looked up.';
   }
@@ -1436,6 +1465,7 @@ module.exports = {
   clearProviderCache,
   invalidateProviderCacheFor,
   cacheKey,
+  lookupResultComplete,
   raceDeadline,
   createLimiter,
   NOT_CONFIRMED,
