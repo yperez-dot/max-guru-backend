@@ -318,7 +318,7 @@
 
   function isChatPromptDrugName(name) {
     const s = String(name || "");
-    return /[❓❔]|did you mean|check name|not a drug name|check spelling|name not confirmed|auto-corrected, verify|\(from '/i.test(s);
+    return /[❓❔]|did you mean|check name|not a drug name|check spelling|name not confirmed|auto-corrected, verify|\(from '|^confirm$/i.test(s);
   }
 
   function isNonDrugName(name) {
@@ -1426,27 +1426,27 @@
   }
   /**
    * ONE med-cell formatter for chat, Excel and PDF.
-   * Covered: "T# $X" or "T# X%" (single spaces). Unpriced: "Not covered" or "Confirm".
+    * Covered: "T# $X" or "T# X%" (single spaces). Unpriced: "Not covered" or "Not confirmed".
    * Never "Tier 2 · $0" or "Tier 3 - 15%". Lookup status.tier / status.costShare is the
    * source of truth (HealthSun 2027 book has no Prolia/denosumab row — do not guess T5 from the grid).
    */
   function formatMedCell(status, plan, opts) {
-    if (!status || !status.verified) return "Confirm";
+    if (!status || !status.verified) return "Not confirmed";
     const askedName = (opts && opts.drugName) || status.drugName || status.query || "";
     const exactProduct = /\d+(?:\.\d+)?\s*[\/-]\s*\d+(?:\.\d+)?/.test(askedName)
       || (/\bhfa\b/i.test(askedName) && /\d+(?:\.\d+)?\s*(?:mcg|mg)\b/i.test(askedName));
-    // Combo / HFA exact-product miss stays Confirm (never a sibling tier).
+    // Combo / HFA exact-product miss stays Not confirmed (never a sibling tier).
     // A simple unmatched strength with a verified drug-level tier prints that
     // tier — the "isn't a real strength" note is a chat bubble.
     if (status.strengthNote || status.tierScope === "drug_level") {
-      if (exactProduct || !(status.tier || status.coverage === "not_covered")) return "Confirm";
+      if (exactProduct || !(status.tier || status.coverage === "not_covered")) return "Not confirmed";
     }
     const insulin = isInsulinDrug((opts && opts.drugName) || status.drugName || status.query || "");
     if (status.coverage === "not_covered") {
       if (insulin && !insulinBookVerified(status.source)) return "⚠️ confirm in Sunfire";
       return "Not covered";
     }
-    if (!status.tier) return "Confirm";
+    if (!status.tier) return "Not confirmed";
     const showQl = opts && opts.showQl === true;
     let cost = formatMedCost(
       status.costShare || formatBenefitValue(plan && plan["tier" + status.tier], "tier" + status.tier)
@@ -1571,12 +1571,26 @@
   // "ERNESTO PADRON M.D" → "Dr. Ernesto Padron"; "EYE SURGERY ASSOCIATES LLC" → "Eye Surgery Associates".
   function cleanProviderDisplayName(raw) {
     let n = String(raw || "").replace(/\s+/g, " ").trim().replace(/^(dr|doctor)\.?\s+/i, "");
+    let credFromPhrase = "";
+    if (/\bphysician assistant\b/i.test(n)) credFromPhrase = "PA";
+    else if (/\bnurse practitioner\b/i.test(n)) credFromPhrase = "NP";
+    n = n.replace(/\bphysician assistant\b/ig, " ").replace(/\bnurse practitioner\b/ig, " ").replace(/\s+/g, " ").trim();
     const parts = n.split(/[\s,]+/).filter(Boolean);
     const CRED = /^(MD|DO|NP|PA|PAC|RN|APRN|ARNP|DDS|DMD|DPM|OD|DC|PHARMD|PHD|FNP|DNP|FACC|FACP|FACS|LLC|INC|PLLC|CORP)$/i;
-    while (parts.length > 1 && CRED.test(parts[parts.length - 1].replace(/[.\-/]/g, ""))) parts.pop();
+    const NON_PHYS = /^(NP|PA|PAC|RN|APRN|ARNP|FNP|DNP)$/i;
+    const creds = [];
+    while (parts.length > 1 && CRED.test(parts[parts.length - 1].replace(/[.\-/]/g, ""))) {
+      creds.unshift(parts.pop().replace(/[.\-/]/g, ""));
+    }
     n = parts.join(" ");
     if (n === n.toUpperCase() && /[A-Z]/.test(n)) n = n.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase());
-    return looksLikeOrganization(n) ? n : "Dr. " + n;
+    if (looksLikeOrganization(n)) return n;
+    const nonPhys = creds.find((c) => NON_PHYS.test(c)) || credFromPhrase;
+    if (nonPhys) {
+      const shown = /^(PAC|PA)$/i.test(nonPhys) ? "PA" : nonPhys.toUpperCase();
+      return n + ", " + shown;
+    }
+    return "Dr. " + n;
   }
 
   /** Plan IDs the agent said are ending or to skip — never an export column. */
@@ -2287,7 +2301,7 @@
     return [...first, ...list.filter((p) => !first.includes(p))];
   }
 
-  function uniquePlansByContractPbp(plans) {
+  function uniquePlansByContractPbp(plans, orderIds) {
     const byPbp = new Map();
     (plans || []).forEach((p) => {
       const id = planColumnId(p);
@@ -2295,7 +2309,20 @@
       const prev = byPbp.get(id);
       byPbp.set(id, prev ? preferPlanForSlot(prev, p) : p);
     });
-    return orderComparisonPlans([...byPbp.values()]);
+    const list = [...byPbp.values()];
+    const hint = (Array.isArray(orderIds) ? orderIds : []).map((id) => String(id || "").toUpperCase().replace(/\s+/g, "").split("/")[0]).filter(Boolean);
+    if (hint.length) {
+      const rank = (p) => {
+        const id = planColumnId(p);
+        const i = hint.findIndex((h) => h === id || h.slice(0, 9) === String(id || "").slice(0, 9));
+        return i === -1 ? 1000 : i;
+      };
+      list.sort((a, b) => rank(a) - rank(b));
+      return list;
+    }
+    // Keep first-seen order (the user's input / chat table). Do not reshuffle by PREFERRED_COLUMN_IDS
+    // (Zaida: H5420-001, H1036-054C, H4140-023, H4140-022, H1609-093).
+    return list;
   }
 
   // Same de-duplication, but the columns stay in the order given (the order on her screen).
@@ -3388,17 +3415,18 @@
       if (looksLikeOrganization(raw)) {
         row.name = raw.replace(/\(\s*(?:npi[\s#:]*\d*)?\s*\)/gi, " ").replace(/\s+/g, " ").trim();
       } else {
-        const words = doctorNameWords(raw.replace(/\(\s*(?:npi[\s#:]*\d*)?\s*\)/gi, " "));
+        const cleaned = raw.replace(/\(\s*(?:npi[\s#:]*\d*)?\s*\)/gi, " ").replace(/\s+/g, " ").trim();
+        const words = doctorNameWords(cleaned);
         const roleWords = [];
         while (words.length > 2 && ROLE_WORD_RE.test(words[words.length - 1].replace(/\.$/, ""))) roleWords.unshift(words.pop());
         if (roleWords.length && !row.role) row.role = roleWords.join(" ");
-        row.name = "Dr. " + titleCaseWords(words);
+        row.name = formatDoctorExportName(cleaned, { credential: row.role || row.credential });
       }
       const ident = doctorIdentity(row.name, npi);
       const match = saved.find((s) => s && ((npi && String(s.npi || "") === npi) || sameDoctorIdentity(ident, doctorIdentity(s.name, s.npi))));
       if (match) {
         const sw = doctorNameWords(match.name);
-        if (sw.length >= 2) row.name = "Dr. " + titleCaseWords(sw);
+        if (sw.length >= 2) row.name = formatDoctorExportName(match.name, { credential: match.role || match.credential || row.role });
         if (!npi && /^\d{10}$/.test(String(match.npi || ""))) npi = String(match.npi);
         if (match.role) row.role = match.role;
       }
@@ -3826,7 +3854,7 @@
         if (tableIds.length >= 2) {
           const picked = tableIds.map((id) => pick(id) || (plans || []).find((p) => planColumnId(p) === compactContractPbp(id))).filter(Boolean);
           if (picked.length >= 2) {
-            return uniquePlansByContractPbp(canonicalize2027ComparisonPlans(picked, latest || text, pool));
+            return uniquePlansByContractPbp(canonicalize2027ComparisonPlans(picked, latest || text, pool), tableIds);
           }
         }
       } else {
@@ -3845,7 +3873,7 @@
       const working = workingPlanIdsFromUserMessages(meta.userMessages);
       const picked = working.map((id) => pick(id) || (plans || []).find((p) => planColumnId(p) === compactContractPbp(id))).filter(Boolean);
       if (picked.length) {
-        return uniquePlansByContractPbp(canonicalize2027ComparisonPlans(picked, latest || text, pool));
+        return uniquePlansByContractPbp(canonicalize2027ComparisonPlans(picked, latest || text, pool), working);
       }
     }
     const latestIds = citedPlanIdsFromText(latest);
@@ -3856,7 +3884,8 @@
     }
     if (latestIds.length >= 2) {
       return uniquePlansByContractPbp(
-        canonicalize2027ComparisonPlans(latestIds.map(pick).filter(Boolean), latest, pool)
+        canonicalize2027ComparisonPlans(latestIds.map(pick).filter(Boolean), latest, pool),
+        latestIds
       );
     }
     const fromText = citedPlanIdsFromText(text).map(pick).filter(Boolean);

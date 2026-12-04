@@ -243,8 +243,22 @@
       if (body === body.toUpperCase() && /[A-Z]{2}/.test(body)) body = body.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase());
       return body;
     }
+    let credFromPhrase = '';
+    if (/\bphysician assistant\b/i.test(body)) credFromPhrase = 'PA';
+    else if (/\bnurse practitioner\b/i.test(body)) credFromPhrase = 'NP';
+    body = body.replace(/\bphysician assistant\b/ig, ' ').replace(/\bnurse practitioner\b/ig, ' ').replace(/\s+/g, ' ').trim();
+    const credOpt = String((opts && (opts.credential || opts.role)) || '').replace(/[.\s]/g, '').toUpperCase();
+    const credM = body.match(/,?\s*\b(PA-C|PAC|PA|NP|APRN|ARNP|FNP|DNP|RN)\b\.?\s*$/i);
+    let cred = credOpt || (credM ? credM[1].toUpperCase().replace(/-/g, '') : '') || credFromPhrase;
+    if (credM) body = body.slice(0, credM.index).replace(/[,\s]+$/, '');
+    const nonPhys = /^(PA|PAC|NP|APRN|ARNP|FNP|DNP|RN)$/.test(cred);
+    const display = nameCase(stripDegreeSuffix(body));
+    if (nonPhys) {
+      const shown = (cred === 'PAC' || cred === 'PA-C') ? 'PA' : cred;
+      return `${display}, ${shown}`;
+    }
     if (!hasDr) return n;
-    return 'Dr. ' + nameCase(stripDegreeSuffix(body));
+    return 'Dr. ' + display;
   }
 
   return {

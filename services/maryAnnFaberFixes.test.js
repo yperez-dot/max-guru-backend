@@ -75,7 +75,7 @@ describe('Bug 1: typo med label never drops listed meds', () => {
       ['zzzznotadrug']
     );
     assert.match(table, /zzzznotadrug/i);
-    assert.match(table, /Confirm/);
+    assert.match(table, /not confirmed/i);
     assert.doesNotMatch(table, /❓ check name/);
   });
 });

@@ -87,7 +87,11 @@ async function mergePartialPdfWithMedicareGov({
   if (mgov.checked) {
     return { ...base, inNetwork: false, bothSourcesMiss: true, source: 'pdf+medicare.gov' };
   }
-  return { ...base, source: 'pdf' };
+  return {
+    ...base,
+    source: 'pdf',
+    medicareGovNoProviderCoverage: mgov.reason === 'medicare_gov_no_provider_coverage',
+  };
 }
 
 /**
@@ -135,7 +139,11 @@ async function mergeCompletePdfWithMedicareGov({
   if (mgov.blocked) {
     return { ...base, medicareGovBlocked: true, source: 'pdf' };
   }
-  return { ...base, source: 'pdf' };
+  return {
+    ...base,
+    source: 'pdf',
+    medicareGovNoProviderCoverage: mgov.reason === 'medicare_gov_no_provider_coverage',
+  };
 }
 
 /**
@@ -177,7 +185,12 @@ async function mergeGuestMissWithMedicareGov({
   if (mgov.blocked) {
     return { ...base, outOfNetworkPlans: [], medicareGovBlocked: true, source: guest.source || 'guest' };
   }
-  return { ...base, outOfNetworkPlans: [], source: guest.source || 'guest' };
+  return {
+    ...base,
+    outOfNetworkPlans: [],
+    source: guest.source || 'guest',
+    medicareGovNoProviderCoverage: mgov.reason === 'medicare_gov_no_provider_coverage',
+  };
 }
 
 module.exports = {

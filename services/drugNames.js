@@ -123,11 +123,26 @@ function expandMedList(list) {
 // solution read "not a drug name RxNorm knows" while shampoo resolved).
 const STRIP_RE = /\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|units?|iu|meq|%)(?:\s*\/\s*(?:mg|ml|hr|h))?|\b24\s*hrs?\b|\b(?:shampoo|foam|scalp|external|wash|lotion|lot|liquid|er|xr|xl|sr|cr|dr|ec|odt|la|hcl|pah|bph|oral|ophthalmic|eye|ear|otic|pen|inhaler|vial|ellipta|diskus|respimat|flexpen|kwikpen|flextouch|solostar|solo\s*star|hfa|turbuhaler|handihaler|breezhaler|autoinjector|sureclick|daily|bid|tid|qd|prn|diprop|dipr|extended\s+release|delayed\s+release)\b|\bmax\b/gi;
 
+/**
+ * A hyphen immediately before a dose is a separator, not part of the name
+ * (Zaida Heredia / CCOS-48: "Metoprolol-100mg", "Dapagliflozin-10", "Ozempic-.5 mg").
+ * Also strip trailing punctuation left on the search name.
+ */
+function splitDoseHyphen(raw) {
+  return String(raw || '')
+    .replace(/([A-Za-z])\s*[-–—]\s*(\.?\d)/g, '$1 $2')
+    .replace(/[-–—/,.;:]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** "rasuvostatin 10mg tablets" → "rasuvostatin" (the part RxNorm should match). */
 function drugNameBase(raw) {
-  return String(raw || '')
+  return splitDoseHyphen(String(raw || ''))
     .split(/\s+/).filter((w) => !formOfWord(w) && !/^topical$/i.test(w)).join(' ')
     .replace(STRIP_RE, ' ')
+    // Unitless trailing dose ("Dapagliflozin 10", "Ozempic .5") is not the ingredient name.
+    .replace(/(?:^|\s)\.?\d+(?:\.\d+)?\s*$/g, ' ')
     // Keep a slash between ingredients ("clotrimazole/betamethasone"); never collapse to the last one.
     .replace(/[^A-Za-z0-9\s'/-]+/g, ' ')
     .replace(/\s*\/\s*/g, '/')
@@ -169,6 +184,7 @@ const MIN_SIMILARITY = 0.75;
 const AGENT_MED_SPELLINGS = {
   diatalezen: 'diltiazem',
   troujeo: 'toujeo',
+  'olmesartan medoxil': 'olmesartan medoxomil',
 };
 
 /** True when one name is a known agent typo of the other (Diatalezen ↔ diltiazem). */
@@ -276,9 +292,10 @@ async function resolveDrugName(raw, fetchImpl = fetch) {
     }
   }
   if (!cands.length) {
-    // RxNorm's own spelling suggestion ("farxica" → "farxiga") is a "did you mean", never a silent correction.
-    const sp = await getJson(`${RXNORM_BASE}/spellingsuggestions.json?name=${encodeURIComponent(base)}`, fetchImpl);
-    const sugg = ((sp && sp.suggestionGroup && sp.suggestionGroup.suggestionList && sp.suggestionGroup.suggestionList.suggestion) || [])[0];
+    const fromSpelling = await spellingAutoCorrect(base, input, fetchImpl);
+    if (fromSpelling) return fromSpelling;
+    const sp = await spellingSuggestionList(base, fetchImpl);
+    const sugg = sp[0];
     return remember(base, input, sugg ? { status: 'ambiguous', name: base, suggestion: String(sugg).toLowerCase(), alternatives: [], reason: 'spelling' } : { status: 'not_found', name: base });
   }
 
@@ -315,6 +332,10 @@ async function resolveDrugName(raw, fetchImpl = fetch) {
     return remember(base, input, { status: 'corrected', name: topName, rxcui: top.rxcui, from: base, similarity: Number(sim.toFixed(2)) });
   }
   if (sim < MIN_SIMILARITY) {
+    // Approximate was below the auto-fix cutoff: also consult RxNorm spellingsuggestions
+    // (Zaida / "Olmesartan medoxil" — not only when there are zero candidates).
+    const fromSpelling = await spellingAutoCorrect(base, input, fetchImpl, topName);
+    if (fromSpelling) return fromSpelling;
     return remember(base, input, { status: 'ambiguous', name: base, suggestion: topName, alternatives: [], reason: 'low_confidence' });
   }
   return remember(base, input, { status: 'corrected', name: topName, rxcui: top.rxcui, from: base, similarity: Number(sim.toFixed(2)) });
@@ -339,6 +360,46 @@ function swapName(input, base, res) {
 function remember(base, input, res) {
   nameCache.set(base, res);
   return { ...res, input, query: swapName(input, base, res) };
+}
+
+async function spellingSuggestionList(base, fetchImpl) {
+  const sp = await getJson(`${RXNORM_BASE}/spellingsuggestions.json?name=${encodeURIComponent(base)}`, fetchImpl);
+  const raw = (sp && sp.suggestionGroup && sp.suggestionGroup.suggestionList && sp.suggestionGroup.suggestionList.suggestion) || [];
+  return (Array.isArray(raw) ? raw : [raw]).map((s) => String(s || '').trim()).filter(Boolean);
+}
+
+/** Suggestion clearly matches the typed base word (same first token + close extra words). */
+function spellingClearlyMatches(typed, suggestion) {
+  const t = String(typed || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').trim();
+  const s = String(suggestion || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').trim();
+  if (!t || !s) return false;
+  const tw = t.split(/\s+/).filter(Boolean);
+  const sw = s.split(/\s+/).filter(Boolean);
+  if (!tw[0] || !sw[0]) return false;
+  const firstOk = tw[0] === sw[0]
+    || (tw[0].length >= 5 && sw[0].startsWith(tw[0].slice(0, 5)))
+    || (sw[0].length >= 5 && tw[0].startsWith(sw[0].slice(0, 5)))
+    || similarity(tw[0], sw[0]) >= 0.8;
+  if (!firstOk) return similarity(t, s) >= 0.85;
+  const extra = tw.slice(1);
+  if (!extra.length) return similarity(t, s) >= 0.55;
+  return extra.every((w) => sw.some((x) => x === w || similarity(w, x) >= 0.7
+    || (w.length >= 5 && x.startsWith(w.slice(0, 5)))
+    || (x.length >= 5 && w.startsWith(x.slice(0, 5)))));
+}
+
+async function spellingAutoCorrect(base, input, fetchImpl, fallbackName = '') {
+  const list = await spellingSuggestionList(base, fetchImpl);
+  const hit = list.find((s) => spellingClearlyMatches(base, s))
+    || (fallbackName && spellingClearlyMatches(base, fallbackName) ? fallbackName : '');
+  if (!hit) return null;
+  return remember(base, input, {
+    status: 'corrected',
+    name: String(hit).toLowerCase(),
+    from: base,
+    similarity: Number(similarity(base, hit).toFixed(2)),
+    reason: 'spelling_suggestion',
+  });
 }
 
 // Words in an ask that are never the drug she means, even when RxNorm has a concept for them.
@@ -560,6 +621,8 @@ module.exports = {
   expandDosageForms,
   expandMedList,
   drugNameBase,
+  splitDoseHyphen,
+  spellingClearlyMatches,
   similarity,
   resolveDrugName,
   AGENT_MED_SPELLINGS,

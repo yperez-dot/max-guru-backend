@@ -26,7 +26,7 @@ const { solisFormularyLookup, solisStrengthVariants, solisRestrictions, isSolisP
 const { healthsunRestrictions, isHealthSunFormularyPlan } = require('./healthsunFormulary');
 const { lookupConsumerFormulary } = require('./consumerFormulary');
 const { doctorsPbpAliases, isDoctorsCms } = require('./doctorsFormularyPdf');
-const { normalizeMedName, resolveDrugName, requestedForm, isNonOralForm, conceptHasForm, formLabel, drugNameBase, isEdDrug, edLabel, restrictionsKnownFor, restrictionsUnknown } = require('./drugNames');
+const { normalizeMedName, resolveDrugName, requestedForm, isNonOralForm, conceptHasForm, formLabel, drugNameBase, isEdDrug, edLabel, restrictionsKnownFor, restrictionsUnknown, splitDoseHyphen } = require('./drugNames');
 
 const SUNFIRE_BASE = 'https://www.sunfirematrix.com';
 const HUMANA_FHIR = 'https://fhir.humana.com/api/MedicationKnowledge';
@@ -528,23 +528,33 @@ function hasAllIngredients(name, queryIngredients) {
 
 /** Strip strength/dose/form so catalog search finds the molecule (e.g. "pregabalin 200 mg" → "pregabalin"). */
 function drugCatalogQuery(raw) {
-  let s = String(raw || '').trim();
+  let s = splitDoseHyphen(String(raw || '').trim());
   if (!s) return '';
   for (const [re, full] of SALT_ABBREVIATIONS) s = s.replace(re, full);
   for (const [re, full] of INGREDIENT_ABBREVIATIONS) s = s.replace(re, full);
   const stripped = s
     .replace(/\b\d+(?:\.\d+)?\s*(mg|mcg|µg|ug|g|ml|iu|units?)\b/gi, ' ')
+    .replace(/(?:^|\s)\.?\d+(?:\.\d+)?(?=\s+(?:er|xr|xl|sr|cr|dr|ec|odt)\b|\s*$)/gi, ' ')
     .replace(/\b(oral|tablet|tablets|capsule|capsules|caplets?|tabs?|caps?|er|xr|cr|dr|odt|solution|suspension|cream|gel|ointment|extended[- ]release|immediate[- ]release)\b/gi, ' ')
     .replace(/[(),/]/g, ' ')
+    .replace(/[-–—/,.;:]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   return stripped || s.split(/\s+/)[0] || s;
 }
 
 
+function catalogBrandAsked(drugName, query) {
+  const brand = String((String(drugName || '').match(/\[([^\]]+)\]/) || [])[1] || '').toLowerCase();
+  const qHead = String(query || '').toLowerCase().split(/[\s/-]+/)[0] || '';
+  if (!brand || !qHead) return false;
+  const bHead = brand.split(/\s+/)[0];
+  return brand === qHead || brand.startsWith(qHead) || qHead === bHead || qHead.startsWith(bHead);
+}
+
 function catalogScore(drug, query) {
   const name = String(drug.name || '').toLowerCase();
-  const q = String(query || '').toLowerCase().trim();
+  const q = splitDoseHyphen(String(query || '')).toLowerCase().trim();
   if (!name) return -100;
   let score = 0;
   // Combination products: every ingredient asked must be in the product
@@ -553,14 +563,21 @@ function catalogScore(drug, query) {
   const qIngs = drugIngredients(q);
   const nIngs = drugIngredients(name);
   if (qIngs.length >= 2 && !hasAllIngredients(name, qIngs)) return -1000;
+  const comboVsSingle = qIngs.length <= 1 && nIngs.length > Math.max(1, qIngs.length) && !catalogBrandAsked(name, q);
   if (qIngs.length && nIngs.length > qIngs.length) score -= 15;
+  if (comboVsSingle) score -= 40;
   if (name === q) score += 100;
   const base = q.split(/\s+/)[0];
-  if (base && name.startsWith(base)) score += 10;
+  // Neutralize the +10 startsWith bonus when it would pick a combo for a single-ingredient ask
+  // (Zaida: Metoprolol-HCTZ / Dapagliflozin-Saxagliptin). One-word combo brands (Lotrel) keep it.
+  if (base && name.startsWith(base) && !comboVsSingle) score += 10;
   if (/\btab(let)?s?\b|oral tablet/.test(name)) score += 4;
   if (/\bcap(sule)?s?\b/.test(name)) score += 1;
   if (BAD_FORM_RE.test(name) && !BAD_FORM_RE.test(q)) score -= 20;
-  for (const n of q.match(/\d+(?:\.\d+)?/g) || []) if (name.includes(n)) score += 3;
+  for (const n of q.match(/(?:\d+\.\d+|\.\d+|\d+)/g) || []) {
+    const canon = String(Number(String(n).startsWith('.') ? `0${n}` : n));
+    if (name.includes(canon) || name.includes(n)) score += 3;
+  }
   return score;
 }
 
@@ -578,7 +595,17 @@ function rankCatalogMatches(drugs, query) {
 
 function pickCatalogMatch(drugs, query) {
   if (!drugs || !drugs.length) return null;
-  return rankCatalogMatches(drugs, query)[0] || null;
+  const ranked = rankCatalogMatches(drugs, query);
+  if (!ranked.length) return null;
+  const qIngs = drugIngredients(splitDoseHyphen(query));
+  if (qIngs.length <= 1) {
+    const singles = ranked.filter((d) => drugIngredients(d.name).length <= 1);
+    if (singles.length) return singles[0];
+    const brandHit = ranked.find((d) => catalogBrandAsked(d.name, query));
+    // Never resolve a single-ingredient ask to a combination product unless she typed the brand.
+    return brandHit || null;
+  }
+  return ranked[0] || null;
 }
 
 async function searchSunfireCatalog(name, fetchImpl = fetch) {
@@ -1028,24 +1055,41 @@ function relatedRxnormConcepts(payload) {
  * while the plain generic is covered (Klonopin vs clonazepam, Lyrica CR vs
  * pregabalin capsule). Those must never decide coverage for a generic ask.
  */
+function canonStrengthValue(raw) {
+  const s = String(raw || '');
+  const n = Number(s.startsWith('.') ? `0${s}` : s);
+  return Number.isFinite(n) ? String(n) : s;
+}
+
 function queryProductHints(query) {
-  const q = String(query || '').toLowerCase();
+  const q = splitDoseHyphen(String(query || '')).toLowerCase();
   const strengths = [];
   const used = [];
+  const comboSpans = [];
   const comboRe = /(\d+(?:\.\d+)?)\s*[\/-]\s*(\d+(?:\.\d+)?)(?:\s*[\/-]\s*(\d+(?:\.\d+)?))?(?:\s*(mg|mcg|µg|ug|g|unit|units|meq|%))?/g;
   let m;
   while ((m = comboRe.exec(q))) {
     const unit = m[4] ? String(m[4]).replace(/µg|ug/i, 'mcg') : null;
-    strengths.push({ value: m[1], unit });
-    strengths.push({ value: m[2], unit });
-    if (m[3]) strengths.push({ value: m[3], unit });
+    strengths.push({ value: canonStrengthValue(m[1]), unit });
+    strengths.push({ value: canonStrengthValue(m[2]), unit });
+    if (m[3]) strengths.push({ value: canonStrengthValue(m[3]), unit });
+    comboSpans.push([m.index, m.index + m[0].length]);
     used.push([m.index, m.index + m[0].length]);
   }
   const covered = (idx) => used.some(([a, b]) => idx >= a && idx < b);
-  const re = /(\d+(?:\.\d+)?)\s*(mg|mcg|g|unit|units|meq|%)\b/g;
+  // ".5 mg" must parse as 0.5, never 5 (Zaida / Ozempic .5).
+  const re = /(?<!\d)(\d*\.\d+|\d+)\s*(mg|mcg|g|unit|units|meq|%)\b/g;
   while ((m = re.exec(q))) {
     if (covered(m.index)) continue;
-    strengths.push({ value: m[1], unit: m[2] });
+    strengths.push({ value: canonStrengthValue(m[1]), unit: m[2] });
+    used.push([m.index, m.index + m[0].length]);
+  }
+  // Unitless dose: "Metformin 500 ER", "Dapagliflozin-10", "Ozempic .5".
+  const unitless = /(?<!\d)(\d*\.\d+|\d+)(?=\s*(?:er|xr|xl|sr|cr|dr|ec|odt)\b|\s*$)/gi;
+  while ((m = unitless.exec(q))) {
+    if (covered(m.index)) continue;
+    strengths.push({ value: canonStrengthValue(m[1]), unit: 'mg' });
+    used.push([m.index, m.index + m[0].length]);
   }
   let form = null;
   if (/\bhfa\b/.test(q)) form = 'hfa';
@@ -1055,7 +1099,7 @@ function queryProductHints(query) {
   return {
     strengths,
     form,
-    combo: used.length > 0,
+    combo: comboSpans.length > 0,
     // "Once-daily" / Gralise is the gastroretentive once-a-day gabapentin: a modified-release product, asked by name.
     er: /\b(er|xr|xl|cr|sr|la|extended|24\s*h(?:r|our)?|12\s*h(?:r|our)?|once[-\s]daily|gralise)\b/.test(q),
     dr: /\b(dr|delayed|ec|enteric)\b/.test(q),
@@ -1093,7 +1137,7 @@ function conceptProductTraits(name) {
     // modified-release product, not the plain gabapentin tablet/capsule an agent means by "Gabapentin". Read as a plain
     // tablet it led the no-strength lookup, came back not covered on every plan, and gabapentin read "check Medicare.gov"
     // where the plans cover it T1/T2 $0 (Jacqueline Alexander, 2026-10-17).
-    er: /extended release|\b24 hr\b|\b12 hr\b|^once-daily\b|\bonce-daily\b/.test(n),
+    er: /extended release|\b24 hr\b|\b12 hr\b|^once-daily\b|\bonce-daily\b|\b(?:er|xr|xl|sr|cr)\b/.test(n),
     dr: /delayed release/.test(n),
     odt: /disintegrating/.test(n),
     brand,
@@ -1186,6 +1230,10 @@ function sameStrength(a, b) {
 function conceptMatchesQuery(concept, query) {
   const hints = queryProductHints(query);
   const traits = conceptProductTraits(concept && concept.name);
+  const hay = String((concept && concept.name) || '').toLowerCase();
+  const qHead = (hints.words || [])[0];
+  // "Januvia" must not match generic sitagliptin SCD (Zaida / brand vs generic NDCs).
+  if (qHead && qHead.length >= 4 && !hay.includes(qHead)) return false;
   if (hints.strengths.length) {
     if (!traits.strengths.length) return false;
     if (!hints.strengths.every((h) => traits.strengths.some((t) => sameStrength(h, t)))) return false;
@@ -1244,6 +1292,23 @@ function scoreRelatedConcept(concept, query) {
   }
   if (conceptMatchesQuery(concept, q)) score += 20;
   return score;
+}
+
+/** Catalog product matches the asked release/strength (Metformin 500 ER must not pick IR). */
+function catalogMatchesHints(drug, query) {
+  const hints = queryProductHints(query);
+  const name = String((drug && drug.name) || '').toLowerCase();
+  const er = /extended release|\b(?:er|xr|xl|sr|cr)\b|\b24\s*hr/.test(name);
+  if (hints.er !== er) return false;
+  if (hints.dr && !/delayed release|\bdr\b|\bec\b/.test(name)) return false;
+  if (hints.strengths.length) {
+    const ok = hints.strengths.every((h) => {
+      const token = String(h.value);
+      return name.includes(token) || name.includes(String(h.value));
+    });
+    if (!ok) return false;
+  }
+  return true;
 }
 
 function rankNdcs(ndcs) {
@@ -1450,6 +1515,22 @@ async function resolveMedicareGovNdcs({ drugName, ndc, hintNdc, strictName = fal
     let sorted = dedup
       .map((c, i) => ({ ...c, i, score: scoreRelatedConcept(c, query), exact: conceptMatchesQuery(c, query) }))
       .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score || a.i - b.i);
+    // Brand vs generic: Januvia must not take sitagliptin SCD NDCs (Zaida / Aetna H1609-093 T1 $0).
+    const hintWords = new Set(queryProductHints(query).words);
+    const brandsAsked = [];
+    for (const c of sorted) {
+      const b = String(conceptProductTraits(c.name).brand || '').toLowerCase().trim();
+      if (!b) continue;
+      const bw = b.split(/\s+/);
+      if (bw.every((w) => hintWords.has(w)) || hintWords.has(bw[0])) brandsAsked.push(b);
+    }
+    if (brandsAsked.length) {
+      const branded = sorted.filter((c) => {
+        const b = String(conceptProductTraits(c.name).brand || '').toLowerCase();
+        return brandsAsked.some((asked) => b === asked || b.includes(asked) || asked.includes(b));
+      });
+      if (branded.length) sorted = branded;
+    }
     // No form asked: the best product of each form first (tablet, capsule, …), so one form's
     // "not covered" never decides a drug the plan covers in another form.
     if (!queryProductHints(query).form) {
@@ -2462,7 +2543,11 @@ async function lookupFormulary(
   }
   let ranked = rankCatalogMatches(catalog.drugs, rawQuery);
   if (nonOral) ranked = ranked.filter((d) => conceptHasForm(d.name, askedForm));
-  let match = ranked[0] || null;
+  const hinted = ranked.filter((d) => catalogMatchesHints(d, rawQuery));
+  const releaseAsked = queryProductHints(rawQuery).er || queryProductHints(rawQuery).dr;
+  if (hinted.length) ranked = hinted;
+  else if (releaseAsked) ranked = [];
+  let match = pickCatalogMatch(ranked, rawQuery) || ranked[0] || null;
   let resolvedName = match?.name || drugCatalogQuery(rawQuery) || rawQuery || 'Unknown drug';
   let resolvedNdc = ndc || match?.ndc || null;
 
@@ -3003,6 +3088,7 @@ module.exports = {
   sunfireIdForPlan,
   catalogDrugs,
   pickCatalogMatch,
+  catalogMatchesHints,
   drugCatalogQuery,
   drugIngredients,
   rankCatalogMatches,

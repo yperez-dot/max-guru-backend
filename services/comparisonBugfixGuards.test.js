@@ -282,7 +282,7 @@ describe('Bug 12: one med-cell formatter; never Tier or middot', () => {
     assert.equal(exp.formatMedCell({ verified: true, coverage: 'covered', tier: 4, costShare: '$30' }), 'T4 $30');
     assert.equal(exp.formatMedCell({ verified: true, coverage: 'covered', tier: 5, costShare: '33%' }), 'T5 33%');
     assert.equal(exp.formatMedCell({ verified: true, coverage: 'not_covered' }), 'Not covered');
-    assert.equal(exp.formatMedCell({ verified: false }), 'Confirm');
+    assert.equal(exp.formatMedCell({ verified: false }), 'Not confirmed');
   });
   it('fails if any med cell contains Tier or ·', () => {
     const cells = [

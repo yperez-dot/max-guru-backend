@@ -758,9 +758,11 @@ async function runJob(job, { lookupOneDoctor = lookupDoctor, lookupRx = lookupFo
     job.status = 'doctors';
     const deadlineAt = Date.now() + DOCTOR_BUDGET_MS;
     // A lookup that never answers used to leave the card at "Checking doctors 0/N" forever.
+    // Lookups run in parallel against the shared deadline — do not shrink each doctor's
+    // budget by the doctor count (Zaida: Humana/Aetna left unchecked at ~40s on a 9-doctor run).
     const perDoctorMs = Number(lookupTimeoutMs) > 0
       ? Number(lookupTimeoutMs)
-      : Math.max(15_000, Math.min(60_000, Math.floor(DOCTOR_BUDGET_MS / Math.max(1, input.doctors.length)) + 15_000));
+      : Math.max(45_000, Math.min(DOCTOR_BUDGET_MS, deadlineAt - Date.now()));
     const doctorStructs = await Promise.all(input.doctors.map(async (d) => {
       let r;
       let timer;
