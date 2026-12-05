@@ -41,6 +41,20 @@ describe('solisDirectory zip → county PDF', () => {
   });
 });
 
+describe('Solis 2027 directory asOf', () => {
+  const { solisIndexAsOfLabel, solisCheck } = require('./solisDirectory');
+  it('reads December 1, 2026 from data/solis-directory-2027.json', () => {
+    assert.equal(solisIndexAsOfLabel(), 'December 1, 2026');
+  });
+  it('Jose Torres is listed in Broward & Palm Beach p.36 (ZIP 33024)', () => {
+    const r = solisCheck({ firstName: 'JOSE', middleName: 'MIGUEL', lastName: 'TORRES', zip: '33024' });
+    assert.equal(r.status, 'checked');
+    assert.equal(r.inNetwork, true);
+    assert.deepEqual(r.matches[0].pages, [36]);
+    assert.equal(r.asOf, 'December 1, 2026');
+  });
+});
+
 describe('Solis 2027 directory index (name match)', () => {
   const { solisCheck } = require('./solisDirectory');
   it('Krajewski is listed in Miami-Dade (p. 84–85)', () => {

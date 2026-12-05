@@ -199,6 +199,25 @@ const TITLE_WORD_RE = /^(?:dr|dra|drs|dras|doc|doctor|doctora)$/i;
  * particle (the old rule); a name typed all lower / ALL CAPS / odd case ends at punctuation, a stop word or a role word.
  * At most 4 words; a surname particle ("del", "de la") keeps the next word whatever its case.
  */
+/**
+ * A credentialed identity line with no "Dr." title: "Jose Miguel Torres, MD (Internal Medicine, Pembroke Pines)".
+ * Used when she picks one of Max's "Which X is it? A or B?" candidates.
+ */
+function credentialedDoctorNames(t, { minWords = 2 } = {}) {
+  const DN = require('../artifacts/doctor-name.js');
+  const out = [];
+  for (const seg of String(t || '').split(/\n|;/)) {
+    const s = seg.replace(/^\s*(?:\d+[.)]\s*)/, '').trim();
+    if (!s) continue;
+    const m = s.match(/^((?:dr|dra|doctor|doctora)\.?\s+)?([A-ZÀ-Ý][A-Za-zÀ-ÿ'’.\-]+(?:\s+[A-ZÀ-Ý][A-Za-zÀ-ÿ'’.\-]+){1,4})\s*,?\s*(?:MD|M\.D\.|DO|D\.O\.|DDS|DMD|DPM|OD|ARNP|APRN|NP|PA(?:-C)?)\b(?:\s*\(([^)]*)\))?\s*\.?\s*$/i);
+    if (!m) continue;
+    const name = DN.displayPersonName(m[2].trim());
+    const words = name.split(/\s+/).filter(Boolean);
+    if (words.length >= minWords && !out.some((x) => x.toLowerCase() === name.toLowerCase())) out.push(name);
+  }
+  return out;
+}
+
 function titledDoctorNames(t, { minWords = 2 } = {}) {
   const DN = require('../artifacts/doctor-name.js');
   const out = [];
@@ -998,6 +1017,7 @@ module.exports = {
   splitGluedDoctorTitles,
   doctorMentions,
   titledDoctorNames,
+  credentialedDoctorNames,
   normalizePlanIds,
   normalizeInput,
   askTextFor,

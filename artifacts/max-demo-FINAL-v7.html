@@ -5161,7 +5161,7 @@
       if (!s) { flush(); return; }
       if (/Want this comparison as Excel or PDF/i.test(s) || /Show quantity limits\?/i.test(s) || /Continuing from structured facts only/i.test(s)) return;
       if (/^The original request named\b/i.test(s)) return;
-      if (/^No exact match for:/i.test(s) || /^Did you mean/i.test(s) || /^Confirm the doctor match/i.test(s)) {
+      if (/^No exact match for:/i.test(s) || /^Did you mean/i.test(s) || /^Confirm the doctor match/i.test(s) || /Which .+ is it\s*[?:]/i.test(s)) {
         flush();
         buf.push(s);
         return;
@@ -5178,7 +5178,7 @@
       seen[k] = true;
       return true;
     }).map((c) => ({
-      type: (/\?\s*$/.test(c) || /^No exact match/i.test(c) || /^Did you mean/i.test(c) || /^Confirm the doctor match/i.test(c) || /want me to\??\s*$/i.test(c)) ? "question" : "note",
+      type: (/\?\s*$/.test(c) || /^No exact match/i.test(c) || /^Did you mean/i.test(c) || /^Confirm the doctor match/i.test(c) || /Which .+ is it\s*[?:]/i.test(c) || /want me to\??\s*$/i.test(c)) ? "question" : "note",
       text: c,
     }));
   }

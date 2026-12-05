@@ -672,7 +672,7 @@ function formatDoctorText({ doctorName, zip, planYear, providerResults, sunfire,
     } else if (sr && sr.bothSourcesMiss) {
       out += `Solis: not in carrier directory or medicare.gov — Not in network.\n`;
     } else if (sr && sr.status === 'checked') {
-      out += `Solis 2027 directory (${String(sr.county).split('+').map((k) => SOLIS_COUNTY[k] || k).join(' + ')}, current as of ${sr.asOf || 'Oct 2026'}): not listed. medicare.gov not checked — not confirmed.\n`;
+      out += `Solis 2027 directory (${String(sr.county).split('+').map((k) => SOLIS_COUNTY[k] || k).join(' + ')}, current as of ${sr.asOf || require('./solisDirectory').solisIndexAsOfLabel() || 'the PDF index date'}): not listed. medicare.gov not checked — not confirmed.\n`;
     } else {
       out += `${formatSolisNote(zip, planYear)}\n`;
     }
@@ -1316,9 +1316,17 @@ async function lookupProviderNetwork(toolInput = {}, context = {}) {
   // Confirm / remove follow-ups: re-check only the doctors just confirmed. Everyone else keeps the last table's
   // In/Out cells so a timeout cannot wipe Busse / Bostock / Valdes / Almerico (Carol Anier, 2026-11-25).
   const priorTable = (tableMode || workupWithMeds) ? require('./loadedWorkup').lastDoctorTableResults(context.messages || []) : { planIds: [], rows: [] };
-  const recheckDoctors = (priorTable.rows && priorTable.rows.length)
+  let recheckDoctors = (priorTable.rows && priorTable.rows.length)
     ? Nscope.doctorsToRecheckFromAsk(doctors, planAskText)
     : [];
+  if (priorTable.rows && priorTable.rows.length) {
+    for (const d of doctors) {
+      if (typeof Nscope.identityNewlyResolved === 'function' && Nscope.identityNewlyResolved(d, priorTable)) {
+        const who = d.doctorName || d.requestedName || d.name;
+        if (who && !recheckDoctors.some((n) => Nscope.sameDoctorName(n, who))) recheckDoctors = recheckDoctors.concat(who);
+      }
+    }
+  }
   const results = await Promise.all(doctors.map((d) => (
     Nscope.shouldReusePriorDoctor(d, priorTable, recheckDoctors)
       ? Promise.resolve(Nscope.priorLookupResult(d, priorTable))
