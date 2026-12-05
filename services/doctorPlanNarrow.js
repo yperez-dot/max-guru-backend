@@ -248,19 +248,120 @@ const editDistance = (x, y) => {
   return row[y.length];
 };
 const CRED_RE = /,?\s*\b(?:MD|M\.D\.|DO|D\.O\.|DDS|DMD|D\.M\.D\.|DPM|OD|ARNP|APRN|NP|PA(?:-C)?|P\.A\.|PhD)(?![\w-])\.?/gi;
+
+function parseListedCandidate(part) {
+  const t = String(part || '').replace(/\?\s*$/, '').replace(/^[\s,]+|[\s,]+$/g, '').trim();
+  if (!t) return null;
+  const c = t.match(/^\s*([^(]+?)\s*(?:\(([^)]*)\))?\s*$/);
+  if (!c) return null;
+  const rawName = c[1].replace(/^[\s,]+|[\s,]+$/g, '').trim();
+  if (!rawName) return null;
+  const infoTail = String(c[2] || '').trim();
+  const npi = (infoTail.match(/\bNPI\s*(\d{10})\b/) || rawName.match(/\b(\d{10})\b/) || [])[1] || '';
+  const name = rawName.replace(CRED_RE, '').replace(/\b\d{10}\b/g, '').replace(/[\s,]+$/g, '').trim();
+  if (plainWords(name).length < 2) return null;
+  return { name, npi, info: `${rawName}${infoTail ? ` ${infoTail}` : ''}`.trim() };
+}
+
+/** "Jose Miguel Torres, MD (…) or Jose Luis Torres, MD (…)" — split on or / ; outside parentheses. */
+function splitCandidateList(s) {
+  const parts = [];
+  let buf = '';
+  let depth = 0;
+  for (const ch of String(s || '')) {
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    buf += ch;
+    if (depth !== 0) continue;
+    if (/\s+or\s+$/i.test(buf) || /;\s*$/.test(buf)) {
+      const cut = buf.replace(/\s+or\s+$/i, '').replace(/;\s*$/, '');
+      if (cut.trim()) parts.push(cut.trim());
+      buf = '';
+    }
+  }
+  if (buf.trim()) parts.push(buf.replace(/\?\s*$/, '').trim());
+  return parts.filter(Boolean);
+}
+
+/**
+ * Max's question lists, per doctor she typed, the closest real providers:
+ *   • "Jose Torres" — more than one provider with this name: Jose Miguel Torres, MD (…, NPI …); …
+ *   1. Which Jose Torres is it? Jose Miguel Torres, MD (Internal Medicine, Pembroke Pines) or Jose Luis Torres, MD (…)
+ * The Which-form may omit NPIs; fillCandidateNpis copies them from an earlier "No exact match" line.
+ */
 function doctorMatchCandidates(questionText) {
   const out = [];
+  const seen = new Set();
+  const add = (asked, candidates) => {
+    const key = plainWords(asked).join(' ');
+    if (!key || !candidates.length || seen.has(key)) return;
+    seen.add(key);
+    out.push({ asked: String(asked).trim(), candidates });
+  };
   for (const m of String(questionText || '').matchAll(/^\s*[•*-]\s*["“]([^"”]+)["”]\s*[—–-]\s*(?:closest:|did you mean|more than one provider with this name:)\s*(.+)$/gim)) {
     const cands = [];
-    for (const part of m[2].split(/;\s*/)) {
-      const c = part.match(/^\s*([^(?]+?)\s*\(([^)]*)\)/);
-      if (!c) continue;
-      const npi = (c[2].match(/\bNPI\s*(\d{10})\b/) || [])[1] || '';
-      cands.push({ name: c[1].replace(CRED_RE, '').trim(), npi, info: `${c[1]} ${c[2]}` });
+    for (const part of splitCandidateList(m[2])) {
+      const c = parseListedCandidate(part);
+      if (c) cands.push(c);
     }
-    if (cands.length) out.push({ asked: m[1].trim(), candidates: cands });
+    add(m[1].trim(), cands);
+  }
+  // Model follow-up: "Which Jose Torres is it? A or B?" (with or without a leading "1.").
+  for (const m of String(questionText || '').matchAll(/(?:^|\n)\s*(?:\d+[.)]\s*)?Which\s+((?:dr|dra|doctor|doctora)\.?\s+)?([A-Za-zÀ-ÿ'’.\-]+(?:\s+[A-Za-zÀ-ÿ'’.\-]+){0,4}?)\s+is it\s*[?:]\s*([^\n]+)/gi)) {
+    const asked = String(m[2] || '').trim();
+    if (/^(?:one|doctor|provider|it|which)$/i.test(asked)) continue;
+    const cands = [];
+    for (const part of splitCandidateList(m[3])) {
+      const c = parseListedCandidate(part);
+      if (c) cands.push(c);
+    }
+    add(asked, cands);
   }
   return out;
+}
+
+function namesLookLikeCandidate(a, b) {
+  const aw = plainWords(a);
+  const bw = plainWords(b);
+  if (aw.length < 2 || bw.length < 2) return false;
+  if (aw.join(' ') === bw.join(' ')) return true;
+  return aw.every((w) => bw.includes(w) || (w.length > 3 && bw.some((x) => editDistance(x, w) <= 1)))
+    || bw.every((w) => aw.includes(w) || (w.length > 3 && aw.some((x) => editDistance(x, w) <= 1)));
+}
+
+/** Copy NPIs onto Which-form candidates from an earlier "No exact match" line (or any "Name … NPI ##########"). */
+function npiMentionedForName(name, text) {
+  const nw = plainWords(name);
+  if (nw.length < 2) return '';
+  const hits = [];
+  for (const m of String(text || '').matchAll(/([A-Za-zÀ-ÿ'’.\-]+(?:\s+[A-Za-zÀ-ÿ'’.\-]+){1,5})[^.\n]{0,120}?\bNPI\s*(\d{10})\b/gi)) {
+    const candName = m[1].replace(CRED_RE, '').trim();
+    if (namesLookLikeCandidate(name, candName)) hits.push(m[2]);
+  }
+  const uniq = [...new Set(hits)];
+  return uniq.length === 1 ? uniq[0] : '';
+}
+
+function fillCandidateNpis(rows, extraText) {
+  const text = String(extraText || '');
+  if (!text) return rows;
+  const pool = doctorMatchCandidates(text);
+  for (const row of rows || []) {
+    for (const cand of row.candidates || []) {
+      if (cand.npi) continue;
+      const fromPool = [];
+      for (const other of pool) {
+        for (const c of other.candidates || []) {
+          if (c.npi && namesLookLikeCandidate(cand.name, c.name)) fromPool.push(c.npi);
+        }
+      }
+      const uniq = [...new Set(fromPool)];
+      if (uniq.length === 1) { cand.npi = uniq[0]; continue; }
+      const fromText = npiMentionedForName(cand.name, text);
+      if (fromText) cand.npi = fromText;
+    }
+  }
+  return rows;
 }
 function scoreCandidate(answer, cand) {
   const a = String(answer || '');
@@ -293,7 +394,7 @@ function scoreCandidate(answer, cand) {
     [/\bendocrin/i, /endocrin/i],
   ];
   for (const [ask, is] of specBits) if (ask.test(a) && is.test(info)) s += 120;
-  const city = a.match(/\b(coral gables|miami|hialeah|hialeah gardens|virginia gardens|kendall|doral|homestead|hialeah gardens)\b/i);
+  const city = a.match(/\b(coral gables|miami beach|miami|hialeah gardens|hialeah|virginia gardens|kendall|doral|homestead|pembroke pines|plantation|hollywood|davie)\b/i);
   if (city && new RegExp(city[1].replace(/\s+/g, '\\s+'), 'i').test(info)) s += 90;
   const words = String(a).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(CRED_RE, ' ').split(/[^a-z]+/).filter((w) => w.length > 1);
   const cw = hay.replace(CRED_RE, ' ').split(/[^a-z]+/).filter(Boolean);
@@ -301,9 +402,11 @@ function scoreCandidate(answer, cand) {
   return s;
 }
 
-function candidatePicks(questionText, answerText) {
+function candidatePicks(questionText, answerText, opts = {}) {
   const rows = doctorMatchCandidates(questionText);
   if (!rows.length) return [];
+  const extra = [questionText, opts && opts.extraText].filter(Boolean).join('\n');
+  if (extra) fillCandidateNpis(rows, extra);
   const a = String(answerText || '').trim();
   const picks = [];
   const take = (row, cand) => { if (!picks.some((p) => p.asked === row.asked)) picks.push({ asked: row.asked, name: cand.name, npi: cand.npi }); };
@@ -446,7 +549,8 @@ function threadDoctorResolutions(msgs, lastUserAt) {
     if (!m || m.role !== 'user' || isWorkupMessage(messageText(m))) continue;
     const prev = msgs.slice(0, i).reverse().find((x) => x && x.role === 'assistant');
     const t = messageText(m);
-    const picks = prev ? candidatePicks(messageText(prev), t) : [];
+    const extraText = msgs.slice(0, i).filter((x) => x && x.role === 'assistant').map(messageText).join('\n');
+    const picks = prev ? candidatePicks(messageText(prev), t, { extraText }) : [];
     for (const pk of picks) out.push({ asked: pk.asked, name: pk.name, npi: pk.npi || '' });
     // "X is Dr. Y, Z is W" still applies when another doctor in this message was a candidate pick
     // (June Grant: Sheeta Gosh is Dr. Sheeta Ghosh, Jose Alvarez is Jose Ramon Alvarez).
@@ -506,7 +610,12 @@ function identityFromUserMessage(text) {
   const npi = (t.match(/\b(\d{10})\b/) || [])[1] || '';
   let titled = [];
   try {
-    titled = require('./compareJobs').titledDoctorNames(t, { minWords: 2 }) || [];
+    const CJ = require('./compareJobs');
+    titled = CJ.titledDoctorNames(t, { minWords: 2 }) || [];
+    // "Jose Miguel Torres, MD (Internal Medicine, Pembroke Pines)" has no "Dr." — still an identity.
+    if (!titled.length && typeof CJ.credentialedDoctorNames === 'function') {
+      titled = CJ.credentialedDoctorNames(t, { minWords: 2 }) || [];
+    }
   } catch (_) {
     titled = [];
   }
@@ -573,7 +682,8 @@ function pickedDoctors(msgs, lastUserAt, doctors) {
     if (!m || m.role !== 'user') continue;
     const prev = msgs.slice(0, i).reverse().find((x) => x && x.role === 'assistant');
     if (!prev) continue;
-    for (const pk of candidatePicks(messageText(prev), messageText(m))) {
+    const extraText = msgs.slice(0, i).filter((x) => x && x.role === 'assistant').map(messageText).join('\n');
+    for (const pk of candidatePicks(messageText(prev), messageText(m), { extraText })) {
       const k = list.findIndex((nm) => sameDoctorName(nm, pk.asked) || plainWords(nm).join(' ') === plainWords(pk.asked).join(' '));
       if (k < 0) continue;
       list[k] = pk.name;
@@ -588,8 +698,11 @@ function isDoctorMatchAnswer(msgs, at) {
   const t = messageText(msgs[at]);
   if (!t.trim() || /\b[HR]\d{4}-\d{3}/i.test(t) || R.carriersRequested(t).length || planTypeIn(t)) return false;
   const prev = msgs.slice(0, at).reverse().find((m) => m && m.role === 'assistant');
-  if (!prev || !/No exact match for:/i.test(messageText(prev))) return false;
-  return candidatePicks(messageText(prev), t).length > 0;
+  if (!prev) return false;
+  const q = messageText(prev);
+  if (!/No exact match for:/i.test(q) && !doctorMatchCandidates(q).length && !/Which .+ is it\s*[?:]/i.test(q)) return false;
+  const extraText = msgs.slice(0, at).filter((m) => m && m.role === 'assistant').map(messageText).join('\n');
+  return candidatePicks(q, t, { extraText }).length > 0;
 }
 /** The user message whose ranking / plan-type ask the newest turn continues: her doctor-match answers ride on it. */
 function rankAskAt(msgs) {
@@ -768,7 +881,7 @@ function substitutionsIn(text, knownNames) {
 }
 
 /** Turn her reply to Max's numbered questions into plain statements the selector reads. */
-function statementsFor(question, answer) {
+function statementsFor(question, answer, extraText) {
   const q = String(question || '');
   const a = String(answer || '').trim();
   if (!a) return [];
@@ -787,8 +900,8 @@ function statementsFor(question, answer) {
     const names = [...q.matchAll(/(?:^|[:;]\s*)([^:;→]+?)\s*→/g)].map((m) => m[1].trim());
     return matchVerdicts(names, a);
   }
-  if (/No exact match/i.test(q)) {
-    const picks = candidatePicks(q, a);
+  if (/No exact match/i.test(q) || doctorMatchCandidates(q).length || /Which .+ is it\s*[?:]/i.test(q)) {
+    const picks = candidatePicks(q, a, { extraText });
     if (picks.length) {
       return picks.map((p) => `Doctor substitution: ${p.asked} => ${p.name}${p.npi ? ` (NPI ${p.npi})` : ''}.`);
     }
@@ -824,6 +937,8 @@ function statementsFor(question, answer) {
 function comparisonAskText(messages, baseText) {
   const msgs = Array.isArray(messages) ? messages : [];
   const lines = [String(baseText != null ? baseText : require('./planYear').conversationAskText(msgs))];
+  const extraForPicks = msgs.filter((x) => x && x.role === 'assistant').map(messageText).join('\n');
+  const pushStmt = (st) => { if (st && !lines.includes(st)) lines.push(st); };
   for (let i = 0; i < msgs.length; i += 1) {
     const m = msgs[i];
     if (!m || m.role !== 'assistant') continue;
@@ -832,7 +947,17 @@ function comparisonAskText(messages, baseText) {
     const reply = msgs.slice(i + 1).find((x) => x && x.role === 'user');
     if (!reply) continue;
     const answers = numberedAnswers(messageText(reply));
-    qs.forEach((q, k) => { if (q && answers[k]) statementsFor(q, answers[k]).forEach((st) => lines.push(st)); });
+    qs.forEach((q, k) => { if (q && answers[k]) statementsFor(q, answers[k], extraForPicks).forEach(pushStmt); });
+  }
+  // Unnumbered pick: "Which Jose Torres is it? A or B?" + "Jose Miguel Torres, MD (Internal Medicine, Pembroke Pines)".
+  for (let i = 0; i < msgs.length; i += 1) {
+    const m = msgs[i];
+    if (!m || m.role !== 'assistant') continue;
+    const q = messageText(m);
+    if (!doctorMatchCandidates(q).length && !/No exact match/i.test(q) && !/Which .+ is it\s*[?:]/i.test(q)) continue;
+    const reply = msgs.slice(i + 1).find((x) => x && x.role === 'user');
+    if (!reply) continue;
+    statementsFor(q, messageText(reply), extraForPicks).forEach(pushStmt);
   }
   // Unnumbered "Confirm the doctor match … Right doctors?" plus a later (possibly compound) reply.
   for (let i = 0; i < msgs.length; i += 1) {
@@ -1600,8 +1725,9 @@ function comparisonFollowUpRaw(messages) {
       ...LW.acceptedNameCheckMeds(latest, prevQ, listedMeds),
     ];
     if (medSubs.length) reasons.push('med spelling correction');
-    // A candidate she picked from the "No exact match" list: that provider (name + NPI) replaces the doctor she typed.
-    const picks = candidatePicks(prevQ, latest);
+    // A candidate she picked from the "No exact match" / "Which X is it?" list: that provider (name + NPI) replaces the doctor she typed.
+    const extraText = msgs.slice(0, lastUserAt).filter((x) => x && x.role === 'assistant').map(messageText).join('\n');
+    const picks = candidatePicks(prevQ, latest, { extraText });
     const pickNpis = {};
     for (const pk of picks) {
       const from = names.find((nm) => sameDoctorName(nm, pk.asked) || plainWords(nm).join(' ') === plainWords(pk.asked).join(' '));
@@ -1892,10 +2018,11 @@ function workupDoctorFixes(msgs, lastUserAt, numbered) {
     const m = msgs[i];
     if (!m || m.role !== 'user') continue;
     const prev = msgs.slice(0, i).reverse().find((x) => x && x.role === 'assistant');
-    const asked = prev && /No exact match|No NPI match|did you mean|Confirm the (?:doctor )?match|confirm match|right provider/i.test(messageText(prev));
+    const asked = prev && /No exact match|No NPI match|did you mean|Confirm the (?:doctor )?match|confirm match|right provider|Which .+ is it/i.test(messageText(prev));
     const t = messageText(m);
-    // Her pick from the "No exact match" candidates: that provider, with the NPI Max showed, on every plan in the table.
-    const picks = prev ? candidatePicks(messageText(prev), t) : [];
+    // Her pick from the "No exact match" / "Which X is it?" candidates: that provider, with the NPI Max showed, on every plan in the table.
+    const extraText = msgs.slice(0, i).filter((x) => x && x.role === 'assistant').map(messageText).join('\n');
+    const picks = prev ? candidatePicks(messageText(prev), t, { extraText }) : [];
     for (const pk of picks) {
       const who = people.find((p) => sameDoctorName(p.name, pk.asked) || plainWords(p.name).join(' ') === plainWords(pk.asked).join(' '));
       if (!who) continue;
@@ -2475,20 +2602,50 @@ const PENDING_FOR = {
 // No directory check exists for these. (Solis left 2026-10-06: its 2027 county PDF index is searched by name.)
 const NO_LIVE_DIRECTORY = [];
 
+function solisAsOfLabel() {
+  try { return require('./solisDirectory').solisIndexAsOfLabel() || ''; } catch (_) { return ''; }
+}
+
+function solisUncheckedReason(d) {
+  if (d && d.identityPending) return 'doctor not yet identified';
+  const npi = String((d && (d.npi || d.requestedNpi)) || '').replace(/\D/g, '');
+  if (d && !npi) return 'doctor not yet identified';
+  const net = ((d && d.networks) || []).find((x) => /solis/i.test(String(x.carrier)));
+  if (!net) return 'no match run';
+  if (net.status === 'unavailable') return 'county not covered';
+  if (net.status !== 'checked') return 'no match run';
+  return '';
+}
+
 /** Where the Solis cells came from: the 2027 county PDF index, by name (no NPIs in the PDF). */
 function solisFlag(docs) {
   const listed = [];
-  let unchecked = 0;
+  const notListed = [];
+  const uncheckedReasons = [];
   for (const d of docs || []) {
     const net = (d.networks || []).find((x) => /solis/i.test(String(x.carrier)));
-    if (net && net.inNetwork && (net.directoryMatches || []).length) {
+    const who = titleCase(shortDoctor(d));
+    if (net && net.status === 'checked' && net.inNetwork && (net.directoryMatches || []).length) {
       const m = net.directoryMatches[0];
-      listed.push(`${titleCase(shortDoctor(d))} = ${m.name} (p. ${m.pages.join(', ')})`);
-    } else if (!net || net.status !== 'checked') unchecked += 1;
+      listed.push(`${who} = ${m.name} (p. ${m.pages.join(', ')})`);
+    } else if (net && net.status === 'checked') {
+      notListed.push(who);
+    } else {
+      uncheckedReasons.push(solisUncheckedReason(d));
+    }
   }
-  const checked = (docs || []).length - unchecked;
-  const found = listed.length ? ` Listed: ${listed.join('; ')}.` : checked ? ' None of the checked doctors is listed.' : '';
-  return `⚠️ Solis: checked by name against the 2027 Solis county provider directory PDF (current as of Oct 1, 2026; the PDF has no NPIs).${found}${unchecked ? ` ${unchecked} not checked (no match run or county not covered) — verify in the Solis PDF.` : ''}`;
+  const asOf = solisAsOfLabel() || 'the PDF index date';
+  const found = listed.length ? ` Listed: ${listed.join('; ')}.` : '';
+  // Only say a doctor "is not listed" when that doctor's PDF check actually ran.
+  const missed = notListed.length
+    ? (listed.length ? ` ${notListed.length} not listed.` : ` None of the ${notListed.length} checked doctor${notListed.length === 1 ? ' is' : 's are'} listed.`)
+    : '';
+  const byReason = {};
+  for (const r of uncheckedReasons) byReason[r] = (byReason[r] || 0) + 1;
+  const unch = Object.keys(byReason).length
+    ? ` ${uncheckedReasons.length} not checked (${Object.entries(byReason).map(([r, n]) => (Object.keys(byReason).length === 1 ? r : `${n} ${r}`)).join('; ')}).`
+    : '';
+  return `⚠️ Solis: checked by name against the 2027 Solis county provider directory PDF (current as of ${asOf}; the PDF has no NPIs).${found}${missed}${unch}`;
 }
 
 /** Where the CarePlus cells came from: the 2027 county PDF index (partial list), by name. */
@@ -3141,26 +3298,58 @@ function npiAssignmentsInAsk(askText) {
   return out;
 }
 
+function stripNpiTail(s) {
+  return String(s || '').replace(/\s*\((?:NPI\s*)?\d{10}\)\s*$/i, '').replace(/\s+NPI\s+\d{10}\s*$/i, '').trim();
+}
+
+function substitutionsFromAsk(askText) {
+  return [...String(askText || '').matchAll(/Doctor substitution:\s*(.+?)\s*=>\s*(.+?)\.?$/gim)]
+    .map((m) => ({ asked: m[1].trim(), name: stripNpiTail(m[2]), npi: (String(m[2]).match(/\b(\d{10})\b/) || [])[1] || '' }));
+}
+
 function doctorsToRecheckFromAsk(docs, askText) {
   const ask0 = String(askText || '');
   const confirmed = [...ask0.matchAll(/Doctor matches confirmed:\s*([^\n]+)/gi)]
     .flatMap((m) => m[1].split(/[,;]/)).map((x) => x.replace(/\.$/, '').trim()).filter(Boolean);
   const npisGiven = npiAssignmentsInAsk(ask0);
+  const subs = substitutionsFromAsk(ask0);
   const names = [];
+  const push = (who) => { if (who && !names.some((n) => namesMatchDoctor(n, who))) names.push(who); };
   for (const d of docs || []) {
     const who = shortDoctor(d);
     if (confirmed.some((nm) => namesMatchDoctor(nm, who) || namesMatchDoctor(nm, d.doctorName))) {
-      names.push(who);
+      push(who);
       continue;
     }
-    if (saidYesForDoctor(ask0, d)) names.push(who);
+    if (saidYesForDoctor(ask0, d)) push(who);
     if (npisGiven.some((ident) => {
       if (ident.name && (namesMatchDoctor(ident.name, who) || namesMatchDoctor(ident.name, d.doctorName) || namesMatchDoctor(ident.name, d.requestedName))) return true;
       const npi = String((d && (d.npi || d.requestedNpi)) || '').replace(/\D/g, '');
       return Boolean(ident.npi && npi && ident.npi === npi);
-    })) names.push(who);
+    })) push(who);
+    if (subs.some((s) => {
+      const npi = String((d && (d.npi || d.requestedNpi)) || '').replace(/\D/g, '');
+      return namesMatchDoctor(s.asked, who) || namesMatchDoctor(s.name, who)
+        || namesMatchDoctor(s.asked, d.doctorName) || namesMatchDoctor(s.name, d.doctorName)
+        || namesMatchDoctor(s.asked, d.requestedName) || namesMatchDoctor(s.name, d.requestedName)
+        || (s.npi && npi && s.npi === npi);
+    })) push(who);
   }
   return names;
+}
+
+/** Name grew from a candidate pick, or the NPI on the doctor changed from a different NPI. */
+function identityNewlyResolved(d, prior) {
+  const row = findPriorDoctorRow(d, prior);
+  if (!row) return false;
+  const newName = cleanAskedDoctorName((d && (d.doctorName || d.requestedName || d.name)) || '') || '';
+  const oldName = cleanAskedDoctorName(row.displayName || row.name || '') || '';
+  if (newName && oldName && plainWords(newName).length > plainWords(oldName).length && namesMatchDoctor(newName, oldName)) return true;
+  const newNpi = String((d && (d.npi || d.requestedNpi)) || '').replace(/\D/g, '');
+  const oldNpi = String(row.npi || '').replace(/\D/g, '');
+  // A table row that omitted the NPI is not a new identity (Carol Anier / Ojeda wrap).
+  if (newNpi && oldNpi && newNpi !== oldNpi) return true;
+  return false;
 }
 
 function priorCellStatus(d, planId) {
@@ -3193,7 +3382,7 @@ function applyPriorDoctorResults(docs, prior, opts = {}) {
   if (!prior || !prior.rows || !prior.rows.length) return docs;
   const recheck = opts.recheckDoctors || [];
   return (docs || []).map((d) => {
-    if (isRecheckDoctor(d, recheck)) return d;
+    if (isRecheckDoctor(d, recheck) || identityNewlyResolved(d, prior)) return d;
     const row = findPriorDoctorRow(d, prior);
     if (!row) return d;
     const inNetworkPlans = [];
@@ -3235,6 +3424,7 @@ function applyPriorDoctorResults(docs, prior, opts = {}) {
 function shouldReusePriorDoctor(d, prior, recheckDoctors) {
   if (!prior || !prior.rows || !prior.rows.length) return false;
   if (isRecheckDoctor(d, recheckDoctors)) return false;
+  if (identityNewlyResolved(d, prior)) return false;
   return Boolean(findPriorDoctorRow(d, prior));
 }
 
@@ -3690,7 +3880,12 @@ function selectComparison(doctors, askText, opts = {}) {
         if (coreCols.length) {
           ranked_ = [...coreCols, ...ranked_.filter((x) => !coreCols.includes(x))];
           for (const coreCol of [...coreCols].reverse()) {
-            if (coreCol.counts.inN + coreCol.counts.star === 0) out.flags.unshift(`⚠️ ${shortPlanHeader(coreCol)}: ${c}'s core plan leads, but its doctors could not be confirmed (the directory returned no plan-level result) — check it in the carrier's Find Care / directory.`);
+            if (coreCol.counts.inN + coreCol.counts.star === 0) {
+              const solisNote = c === 'Solis'
+                ? `Solis is checked by name in the 2027 county provider directory PDF (current as of ${solisAsOfLabel() || 'the PDF index date'}; the PDF has no NPIs) — In/Out is from that PDF, not a live plan-level directory.`
+                : `${c}'s core plan leads, but its doctors could not be confirmed (the directory returned no plan-level result) — check it in the carrier's Find Care / directory.`;
+              out.flags.unshift(`⚠️ ${shortPlanHeader(coreCol)}: ${solisNote}`);
+            }
           }
         }
         // Every core plan of the carrier shows (Doctors HealthCare has two in Miami-Dade), then the best others up to the per-carrier count.
@@ -4812,7 +5007,7 @@ function splitFollowUpItems(text) {
     if (!s) { flush(); continue; }
     if (/Want this comparison as Excel or PDF/i.test(s) || /Show quantity limits\?/i.test(s) || /Continuing from structured facts only/i.test(s)) continue;
     if (/^The original request named\b/i.test(s)) continue;
-    if (/^No exact match for:/i.test(s) || /^Did you mean/i.test(s) || /^Confirm the doctor match/i.test(s)) {
+    if (/^No exact match for:/i.test(s) || /^Did you mean/i.test(s) || /^Confirm the doctor match/i.test(s) || /Which .+ is it\s*[?:]/i.test(s)) {
       flush();
       buf.push(s);
       continue;
@@ -4831,7 +5026,7 @@ function splitFollowUpItems(text) {
     const k = c.toLowerCase().slice(0, 80);
     if (seen.has(k)) continue;
     seen.add(k);
-    const isQ = /\?\s*$/.test(c) || /^No exact match/i.test(c) || /^Did you mean/i.test(c) || /^Confirm the doctor match/i.test(c) || /want me to\??\s*$/i.test(c);
+    const isQ = /\?\s*$/.test(c) || /^No exact match/i.test(c) || /^Did you mean/i.test(c) || /^Confirm the doctor match/i.test(c) || /Which .+ is it\s*[?:]/i.test(c) || /want me to\??\s*$/i.test(c);
     items.push({ type: isQ ? 'question' : 'note', text: c });
   }
   return items;
@@ -5122,6 +5317,9 @@ module.exports = {
   textPlanTypeAsk,
   doctorMatchCandidates,
   candidatePicks,
+  solisFlag,
+  identityNewlyResolved,
+  sameDoctorName,
   allDrugLookupsFailed,
   timedOutNote,
   withTimedOutNote,

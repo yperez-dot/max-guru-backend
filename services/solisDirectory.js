@@ -187,12 +187,33 @@ function solisCheck({ firstName, middleName, lastName, zip } = {}) {
 
 const COUNTY_LABEL = { miamiDade: 'Miami-Dade', browardPalmBeach: 'Broward & Palm Beach', centralFl: 'Central Florida' };
 
+/** Newest `asOf` from data/solis-directory-2027.json (e.g. "December 1, 2026"). */
+function solisIndexAsOfLabel() {
+  const idx = loadIndex();
+  const dates = Object.values(idx.counties || {}).map((c) => c && c.asOf).filter(Boolean);
+  if (!dates.length) return '';
+  const uniq = [...new Set(dates)];
+  const toKey = (s) => {
+    const m = String(s).match(/([A-Za-z]+)\s+(\d{1,2}),\s+(\d{4})/);
+    if (!m) {
+      const n = String(s).match(/(\d{2})\/(\d{2})\/(\d{4})/);
+      return n ? `${n[3]}${n[1]}${n[2]}` : s;
+    }
+    const months = { january: '01', february: '02', march: '03', april: '04', may: '05', june: '06', july: '07', august: '08', september: '09', october: '10', november: '11', december: '12' };
+    const mm = months[m[1].toLowerCase()] || '00';
+    return `${m[3]}${mm}${String(m[2]).padStart(2, '0')}`;
+  };
+  uniq.sort((a, b) => toKey(b).localeCompare(toKey(a)));
+  return uniq[0];
+}
+
 module.exports = {
   solisCheck,
   samePerson,
   countiesForZip,
   INDEX_COUNTIES,
   COUNTY_LABEL,
+  solisIndexAsOfLabel,
   FIND_A_PROVIDER,
   FIND_A_PROVIDER_2026,
   DIRECTORIES,
